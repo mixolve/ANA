@@ -38,13 +38,13 @@ public:
     static constexpr const char* scopClearParameterId="scop/clear";
     void requestScopClear();
     uint64_t getScopClearRevision() const { return scopClearRevision.load(std::memory_order_acquire); }
-    static constexpr const char* dockCountParameterId="unit/main/dock-count";
+    static constexpr const char* dockSizeParameterId="unit/main/dock-count";
     int getCollapsedDockCount() const;
     uint32_t getDockClipCount() const noexcept { return dockClipCount.load(std::memory_order_relaxed); }
     static constexpr const char* analysisModeParameterId = "mode";
     HostSlots& getHostSlots() { return *hostSlots; }
     static constexpr const char* offlineMonitorParameterId = "unit/main/monitor";
-    static constexpr const char* offlineKeepTakeParameterId = "unit/main/kst";
+    static constexpr const char* offlineKeepSecondTakeParameterId = "unit/main/kst";
     static constexpr const char* offlineRefreshParameterId = "unit/main/refr";
     void requestOfflineRefresh();
     static constexpr const char* compensationParameterId = "unit/compensation";
@@ -61,12 +61,10 @@ public:
     bool isOfflineMode() const noexcept;
     void setOfflineMode(bool offline);
     static constexpr const char* moduleParameterId = "module";
-    // Seven-choice UI selector; the existing module/view parameters remain authoritative.
+    // Five display choices share the selected analyzer and SPEC view.
     static constexpr const char* displayChoiceParameterId = "unit/display";
-    static constexpr const char* cleanViewParameterId = "clean-view";
     static constexpr const char* screensaverParameterId = "screensaver";
     static constexpr const char* specViewParameterId = "spec/view";
-    static constexpr const char* lvlsLoudnessWidthParameterId = "lvls/loudness/width";
     static constexpr const char* scopTimeParameterId = "scop/time";
     static constexpr const char* scopTimeBaseParameterId = "scop/time-base";
     static constexpr const char* scopNoteLengthParameterId = "scop/note-length";
@@ -114,7 +112,6 @@ public:
     static constexpr const char* specCursorReadoutParameterId = "spec/freq/cur-hzr";
     static constexpr const char* specCursorVerticalReadoutParameterId = "spec/freq/cur-vert";
     static constexpr const char* specCursorNotesParameterId = "spec/freq/cur-note";
-    static constexpr const char* specMonitorControlsParameterId = "spec/freq/monitor";
     static constexpr const char* specHorizontalZoomParameterId = "spec/freq/zoom-horiz";
     static constexpr const char* specVerticalZoomParameterId = "spec/freq/zoom-vert";
     static constexpr const char* specMonitorModeParameterId = "spec/freq/monitor-mode";
@@ -143,7 +140,6 @@ public:
     static constexpr const char* corrHighParameterId = "corr/phase/high";
     static constexpr const char* corrRangeLowParameterId = "corr/phase/range-low";
     static constexpr const char* corrRangeHighParameterId = "corr/phase/range-high";
-    static constexpr const char* lvlsPeakRmsWidthParameterId = "lvls/peak-rms/width";
     static constexpr const char* lvlsPeakRangeHighParameterId = "lvls/peak-rms/range-high";
     static constexpr const char* lvlsPeakRangeLowParameterId = "lvls/peak-rms/range-low";
     static constexpr const char* lvlsRmsWindowMsParameterId = "lvls/peak-rms/rms-window";
@@ -160,13 +156,7 @@ public:
     static constexpr const char* crossoverCountParameterId = "scop/cross-count";
     static constexpr const char* editorWidthStateKey = "ana.editor.width";
     static constexpr const char* editorHeightStateKey = "ana.editor.height";
-    static constexpr const char* offlineSourceStateKey = "ana.offline.source";
-    static constexpr const char* offlineTakeNumberStateKey = "ana.offline.takeNumber";
-    static constexpr const char* offlineAutomaticRefreshStateKey = "ana.offline.autoRefresh";
     static constexpr const char* scopSingleViewStateKey = "ana.scop.singleView";
-    inline static constexpr std::array<const char*, 3> lvlsSectionWeightStateKeys {
-        "ana.lvls.section1", "ana.lvls.section2", "ana.lvls.section3"
-    };
     inline static constexpr std::array<const char*, ana::dsp::LinkwitzRileyCrossover::numBands> scopBandHeightStateKeys {
         "ana.scop.height1", "ana.scop.height2", "ana.scop.height3",
         "ana.scop.height4", "ana.scop.height5", "ana.scop.height6"
@@ -270,16 +260,12 @@ public:
     juce::Image getCachedOfflineSpectrogramImage() const;
     void setCachedOfflineSpectrogramImage(const juce::Image& image);
     std::vector<ana::offline::SourceChoice> getSourceChoices() const;
-    juce::String getSelectedOfflineSourceId() const;
     int getSelectedOfflineTakeNumber() const noexcept;
     bool isOfflineLocationAvailable() const;
     bool isOfflineMonitorLocation() const noexcept;
     int getOfflineTrackNumber() const;
     juce::String getOfflineTrackName() const;
     void setOfflineMonitorLocation(bool monitor);
-    void refreshOfflineSelection(const std::vector<ana::offline::SourceChoice>& choices);
-    bool shouldAutomaticallyRefreshOfflineSources() const noexcept;
-    void setOfflineAutomaticRefresh(bool automatic);
     void forceOfflineRefresh();
     bool isOfflineKeepSecondTake() const noexcept;
     void setOfflineKeepSecondTake(bool keep);
@@ -303,33 +289,25 @@ public:
     bool isScopLinkedNormalized() const noexcept;
     ana::dsp::LinkwitzRileyCrossover::CrossoverFrequencies getCrossoverFrequencies() const noexcept;
     juce::Point<int> getLastEditorSize() const noexcept;
-    std::array<float, 3> getLvlsSectionWeights() const noexcept;
-    bool areLvlsPartsCentered() const noexcept;
     bool areScopBandsEqualHeight() const noexcept;
     void setScopBandsEqualHeight(bool enabled);
-    void setLvlsPartsCentered(bool enabled);
     std::array<float, ana::dsp::LinkwitzRileyCrossover::numBands> getScopBandHeightWeights() const noexcept;
     int getScopSingleViewBand() const noexcept;
     bool isScopFullSourceView() const noexcept;
     ana::AnalyzerPage getAnalyzerPageState() const noexcept;
     int getDisplayChoiceIndex() const noexcept;
     bool isSpecMapView() const noexcept;
-    bool isCleanView() const noexcept;
     bool isScreensaverEnabled() const noexcept;
     // Unknown until the audio thread receives a valid host transport position.
     int getHostTransportState() const noexcept { return hostTransportState.load(std::memory_order_relaxed); }
     const char* resolveParameterId(const char* id) const noexcept;
     std::atomic<float>* getRawParameterValue(const char* id) const noexcept;
     juce::RangedAudioParameter* getActiveParameter(const char* id) const noexcept;
-    void setSpecMonitorMode(int mode);
     void setCorrMode(int mode);
     void setLastEditorSize(int width, int height) noexcept;
-    void setLvlsSectionWeights(const std::array<float, 3>& weights);
     void setScopBandHeightWeights(const std::array<float, ana::dsp::LinkwitzRileyCrossover::numBands>& weights);
     void setAnalyzerPageState(ana::AnalyzerPage page);
     void setSpecMapView(bool shouldUseMap);
-    void setCrossoverCount(size_t crossoverCount);
-    void setSelectedOfflineSourceId(const juce::String& sourceId);
     void setSelectedOfflineTakeNumber(int takeNumber);
     void setScopSingleViewBand(int bandIndex);
     void setScopFullSourceView(bool shouldShowFullSource);
@@ -347,7 +325,7 @@ private:
     void resetRealtimeAnalysis();
     bool usesHostFileAnalysis() const noexcept;
     bool isParameterEnabled(const char* parameterId) const noexcept;
-    void syncOfflineAnalysisSources(bool force = false);
+    void syncOfflineAnalysisSources();
     void constrainCorrRangeForMode(int mode);
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     juce::VST3ClientExtensions* getVST3ClientExtensions() override;
@@ -387,9 +365,7 @@ private:
     mutable juce::CriticalSection offlineSelectionLock;
     mutable juce::CriticalSection offlineSpectrogramImageLock;
     juce::Image cachedOfflineSpectrogramImage;
-    juce::String selectedOfflineSourceId;
     std::atomic<bool> offlineMonitorLocation { false };
-    std::atomic<bool> offlineAutomaticRefresh { true };
     std::atomic<bool> offlineKeepSecondTake { false };
     std::atomic<bool> offlineRefreshPending { false };
     std::vector<ana::offline::SourceChoice> offlineAnalysisSourceChoices;

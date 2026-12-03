@@ -1,6 +1,5 @@
 #include "View.h"
 #include "shared/shell/AnalyzerViewUtilities.h"
-#include "shared/shell/PlotVisibility.h"
 #include "shell/Processor.h"
 #include "shared/shell/Theme.h"
 #include "shared/scop/Layout.h"
@@ -115,14 +114,13 @@ void OfflineScopView::createBandExtras(const size_t bandIndex)
 
 void OfflineScopView::refreshBandExtras(
     const size_t bandIndex, const juce::Rectangle<int> laneBounds, const bool isVisibleBand,
-    const bool zoomAvailable, const bool showVerticalZoomSlider,
-    const int topControlsBottom)
+    const bool showVerticalZoomSlider)
 {
     auto& rangeSlider = *bandRangeSliders[bandIndex];
     rangeSlider.setRange(
         readParameterValue(processor, PluginProcessor::scopRangeStartParameterIds[bandIndex], 0.0f),
         readParameterValue(processor, PluginProcessor::scopRangeEndParameterIds[bandIndex], 1.0f));
-    const auto showRangeSlider = zoomAvailable && processor.areScopHorizontalZoomControlsVisible();
+    const auto showRangeSlider = isVisibleBand && processor.areScopHorizontalZoomControlsVisible();
     rangeSlider.setVisible(showRangeSlider);
 
     auto& timeStartLabel = *bandTimeStartLabels[bandIndex];
@@ -139,7 +137,7 @@ void OfflineScopView::refreshBandExtras(
         timeStartLabel.setText(formatTimeReadout(startSeconds), juce::dontSendNotification);
     if (! timeEndLabel.isBeingEdited())
         timeEndLabel.setText(formatTimeReadout(endSeconds), juce::dontSendNotification);
-    // RO-HORIZ belongs at the two lower corners of the waveform, immediately
+    // The horizontal readouts belong at the two lower corners of the waveform, immediately
     // above the horizontal zoom slider. It must not join the upper tools row.
     const auto gap = ana::ui::gap.pixels();
     const auto rangeWidth = showVerticalZoomSlider
@@ -150,9 +148,7 @@ void OfflineScopView::refreshBandExtras(
         - ana::ui::controlHeight;
     const auto timeReadoutWidth = bandTimeReadoutWidth();
     const auto showTimeReadouts = isVisibleBand
-        && ! processor.isCleanView()
         && processor.areScopHorizontalReadoutsVisible();
-    juce::ignoreUnused(topControlsBottom);
 
     timeStartLabel.setVisible(showTimeReadouts);
     timeEndLabel.setVisible(showTimeReadouts);

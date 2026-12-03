@@ -3,6 +3,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 
 #include "WindowGeometry.h"
+#include <map>
 
 namespace window_geometry
 {
@@ -13,6 +14,14 @@ NSWindow* getWindow(juce::Component& component)
     auto* view = static_cast<NSView*>(component.getWindowHandle());
     return view != nil ? [view window] : nil;
 }
+
+struct PinState
+{
+    NSInteger originalLevel;
+    int users = 0;
+    bool raised = false;
+};
+std::map<NSWindow*, PinState> pinnedWindows;
 
 CGFloat desktopTop()
 {
@@ -29,6 +38,43 @@ bool canResizeNativeWindow(juce::Component& component)
     const auto content = window.contentView.bounds;
     return editor.getWidth() >= content.size.width * 0.65
         && editor.getHeight() >= content.size.height * 0.65;
+}
+
+void MainWindowPin::update(juce::Component& editor, bool enabled)
+{
+    // A device embedded in the DAW must not pin the DAW's whole window.
+    auto* next = enabled && editor.isShowing() && canResizeNativeWindow(editor) ? getWindow(editor) : nil;
+    if (next != window)
+    {
+        reset();
+        if (next == nil) return;
+
+        auto& state = pinnedWindows.try_emplace(next, PinState { next.level }).first->second;
+        if (state.users++ == 0) [next retain];
+        window = next;
+    }
+    if (next != nil && next.level < NSFloatingWindowLevel)
+    {
+        pinnedWindows.at(next).raised = true;
+        next.level = NSFloatingWindowLevel;
+    }
+}
+
+void MainWindowPin::reset()
+{
+    auto* previous = static_cast<NSWindow*>(window);
+    if (previous == nil) return;
+    window = nullptr;
+
+    const auto entry = pinnedWindows.find(previous);
+    if (--entry->second.users == 0)
+    {
+        const auto state = entry->second;
+        pinnedWindows.erase(entry);
+        if (state.raised && previous.level == NSFloatingWindowLevel)
+            previous.level = state.originalLevel;
+        [previous release];
+    }
 }
 
 juce::Point<int> getHostContentSize(juce::Component& component)

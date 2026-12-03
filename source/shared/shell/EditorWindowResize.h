@@ -23,3 +23,11 @@ private:
 
     void* state = nullptr;
 };
+
+#if JUCE_MAC
+namespace editor_window_resize
+{
+void* installSquareResizeShortcut(juce::Component& editor, std::function<void()> onToggle);
+void removeSquareResizeShortcut(void* monitor);
+}
+#endif

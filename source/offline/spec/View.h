@@ -60,7 +60,6 @@ private:
     EllipsisLabel cursorVerticalReadoutLabel;
     EllipsisLabel mapTimeStartReadoutLabel;
     EllipsisLabel mapTimeEndReadoutLabel;
-    std::array<std::unique_ptr<ControlButton>, ana::spec::monitorModeCount> monitorButtons;
     RangeSlider frequencyRangeSlider;
     RangeSlider mapTimeRangeSlider;
     RangeSlider verticalRangeSlider { RangeSlider::Orientation::vertical };
@@ -69,7 +68,6 @@ private:
     std::vector<ana::spec::SpectrumSnapshot>& snapshots;
     juce::Image offlineSpectrogramImage;
     ViewMode viewMode = ViewMode::frequency;
-    uint64_t displayedClearRevision = 0;
     uint64_t displayedOfflineRevision = 0;
     int displayedFirstGraphType = -1;
     bool synchronisingRanges = false;

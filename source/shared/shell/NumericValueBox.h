@@ -238,8 +238,12 @@ public:
     void showEditor()
     {
         if(!interactive || !isEnabled() || editor || choiceCount>0) return;
-        if(auto* text=dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()))
-            if(getTopLevelComponent()->isParentOf(text)) { text->grabKeyboardFocus(); return; }
+        if (auto* text = dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()))
+            if (getTopLevelComponent()->isParentOf(text) && text->getComponentID() != "settings-search-input")
+            {
+                text->grabKeyboardFocus();
+                return;
+            }
         hover.inherit(false);
         editor=std::make_unique<ValueEditor>();
         editor->setIndicatorAnchor(this);
@@ -289,15 +293,8 @@ public:
         if(onEditorVisibilityChanged) onEditorVisibilityChanged(false);
         sliderValueChanged(&target);
     }
-    void paintRangeIndicator(juce::Graphics& g)
-    {
-        if (!isSquare() && numeric && markerVisible())
-            ValueRange::paint(g, getLocalBounds(), target, interactive ? ana::ui::white : ana::ui::light);
-    }
     static void paintRangeIndicators(juce::Graphics& g,juce::Component& root)
     {
-        // SVG paints each marker inside its value group, outside the field's clip.
-        if (g.getInternalContext().isVectorDevice()) return;
         const juce::Graphics::ScopedSaveState saved(g);
         const auto exclude=[&](const auto& self,juce::Component& c)->void
         {

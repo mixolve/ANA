@@ -158,17 +158,10 @@ void EllipsisLabel::paint(juce::Graphics& graphics)
     if (hideWhenEmpty && getText().isEmpty())
         return;
 
-    const auto hoverAmount = hoverEnabled
-        ? hover.amount(isEnabled() && (isEditable() || hoverWhenReadOnly) && ana::ui::isMouseHovering(*this))
-        : 0.0f;
+    const auto hoverAmount = hover.amount(isEnabled() && isEditable() && ana::ui::isMouseHovering(*this));
     ControlAppearance style(false, hoverAmount);
-    if (drawBackground)
-    {
-        graphics.fillAll(findColour(juce::Label::backgroundColourId));
-        if (hoverAmount > 0.0f)
-            style.paintBackground(graphics, getLocalBounds());
-    }
-    else if (hoverAmount > 0.0f)
+    graphics.fillAll(findColour(juce::Label::backgroundColourId));
+    if (hoverAmount > 0.0f)
         style.paintBackground(graphics, getLocalBounds());
     graphics.setColour(isEnabled() ? (hoverAmount > 0.0f ? style.contentColour()
                                                        : findColour(juce::Label::textColourId))
@@ -177,11 +170,8 @@ void EllipsisLabel::paint(juce::Graphics& graphics)
     const auto bounds = getBorderSize().subtractedFrom(getLocalBounds()).translated(0, textVerticalOffset);
     if (ana::ui::drawLoopingText(graphics, uppercaseText(getText()), bounds, getFont(), getJustificationType()))
         ana::ui::scheduleMarqueeRepaint(*this, marqueePending);
-    if (drawOutline)
-    {
-        graphics.setColour(isEnabled() ? findColour(juce::Label::outlineColourId) : ana::ui::light);
-        graphics.drawRect(getLocalBounds());
-    }
+    graphics.setColour(isEnabled() ? findColour(juce::Label::outlineColourId) : ana::ui::light);
+    graphics.drawRect(getLocalBounds());
 }
 
 void EllipsisLabel::resized()

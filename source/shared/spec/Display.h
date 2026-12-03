@@ -121,6 +121,32 @@ specChannelsForMode(const ana::spec::MonitorMode mode) noexcept
     return { Channel::stereo, Channel::stereo };
 }
 
+inline void syncZoomRanges(const PluginProcessor& processor, bool mapMode,
+                           RangeSlider& frequencySlider, RangeSlider& verticalSlider)
+{
+    const auto frequencyRange = readSpecFrequencyRange(processor);
+    const auto scale = readSpecFrequencyScale(processor);
+    const auto toNormalised = [scale](float hz)
+    {
+        return ana::frequency_scale::normalisedForFrequency(scale,
+            ana::frequency_scale::minimumHz, ana::frequency_scale::maximumHz, hz);
+    };
+    const auto lower = toNormalised(frequencyRange.low);
+    const auto upper = toNormalised(frequencyRange.high);
+    frequencySlider.setRange(lower, upper);
+
+    if (mapMode)
+    {
+        verticalSlider.setRange(1.0f - upper, 1.0f - lower);
+        return;
+    }
+
+    const auto levelRange = readSpecDisplayRange(processor);
+    constexpr auto maximum = ana::spec::maximumDisplayDecibels;
+    constexpr auto span = maximum - ana::spec::minimumDisplayDecibels;
+    verticalSlider.setRange((maximum - levelRange.high) / span, (maximum - levelRange.low) / span);
+}
+
 inline void applyFrequencySliderToRange(const ana::frequency_scale::Scale scale,
                                           RangeSlider& slider,
                                           ParameterControl& lowControl,

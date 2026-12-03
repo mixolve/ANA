@@ -1,4 +1,4 @@
-#include "AboutPopup.h"
+#include "AboutPanel.h"
 #include "Theme.h"
 
 #include <utility>
@@ -70,17 +70,13 @@ private:
 }
 
 
-AboutPopup::AboutPopup(std::function<void()> closeCallback)
-    : onClose(std::move(closeCallback))
+AboutPanel::AboutPanel()
 {
-    setOpaque(true);
-    setWantsKeyboardFocus(true);
     setMouseClickGrabsKeyboardFocus(false);
 
     webLink = std::make_unique<MarkdownLinkRow>("WEB", "https://mixolve.cc/");
-    manualLink = std::make_unique<MarkdownLinkRow>("MANUAL", "ana-manual://");
     licensesLink = std::make_unique<MarkdownLinkRow>("LICENSES", "ana-licenses://");
-    for (auto* link : {webLink.get(), manualLink.get(), licensesLink.get()}) addAndMakeVisible(*link);
+    for (auto* link : {webLink.get(), licensesLink.get()}) addAndMakeVisible(*link);
 
     const auto aboutText = juce::String::fromUTF8(BinaryData::about_md, BinaryData::about_mdSize);
     for (const auto& line : juce::StringArray::fromLines(aboutText))
@@ -91,11 +87,6 @@ AboutPopup::AboutPopup(std::function<void()> closeCallback)
         if (trimmed.startsWith("[WEB]"))
         {
             contentRows.push_back(webLink.get());
-            continue;
-        }
-        if (trimmed.startsWith("[MANUAL]"))
-        {
-            contentRows.push_back(manualLink.get());
             continue;
         }
         if (trimmed.startsWith("[LICENSES]"))
@@ -147,65 +138,30 @@ AboutPopup::AboutPopup(std::function<void()> closeCallback)
     }
 }
 
-void AboutPopup::paint(juce::Graphics& graphics)
+namespace
 {
-    graphics.fillAll(juce::Colour(0xff666666));
+int getRowHeight(const juce::Component& row, int width)
+{
+    if (const auto* textRow = dynamic_cast<const AboutTextRow*>(&row))
+        return textRow->getPreferredHeight(width);
+    return ana::ui::controlHeight;
+}
 }
 
-void AboutPopup::resized()
+int AboutPanel::getPreferredHeight(int width) const
 {
-    auto area = getLocalBounds().reduced(ana::ui::gap.pixels());
-    for (size_t index = 0; index < contentRows.size(); ++index)
+    int height = 0;
+    for (const auto* row : contentRows)
+        height += getRowHeight(*row, width) + ana::ui::gap.pixels();
+    return juce::jmax(0, height - ana::ui::gap.pixels());
+}
+
+void AboutPanel::resized()
+{
+    auto bounds = getLocalBounds();
+    for (auto* row : contentRows)
     {
-        const auto* textRow = dynamic_cast<AboutTextRow*>(contentRows[index]);
-        const auto height = textRow != nullptr ? textRow->getPreferredHeight(area.getWidth()) : ana::ui::controlHeight;
-        contentRows[index]->setBounds(area.removeFromTop(height));
-        if (index + 1 < contentRows.size())
-            ana::ui::gap.removeFromTop(area);
+        row->setBounds(bounds.removeFromTop(getRowHeight(*row, getWidth())));
+        bounds.removeFromTop(ana::ui::gap.pixels());
     }
-}
-
-bool AboutPopup::keyPressed(const juce::KeyPress& key)
-{
-    if (key != juce::KeyPress::escapeKey)
-        return false;
-    requestClose();
-    return true;
-}
-
-void AboutPopup::requestClose()
-{
-    auto deferredClose = std::move(onClose);
-    onClose = {};
-    juce::MessageManager::callAsync([callback = std::move(deferredClose)]
-    {
-        if (callback != nullptr)
-            callback();
-    });
-}
-
-juce::URL AboutPopup::createLocalDocumentUrl(const char* const fileName,
-                                              const void* const data,
-                                              const size_t dataSize)
-{
-    const auto directory = juce::File::getSpecialLocation(juce::File::tempDirectory)
-                               .getChildFile("mixolve-ana");
-    if (directory.createDirectory().failed())
-        return {};
-    const auto documentFile = directory.getChildFile(fileName);
-    documentFile.setReadOnly(false);
-    if (data == nullptr || dataSize == 0)
-    {
-        if (! documentFile.create().wasOk())
-            return {};
-    }
-    else if (! documentFile.replaceWithData(data, dataSize))
-        return {};
-    documentFile.setReadOnly(true);
-    return juce::URL(documentFile);
-}
-
-void AboutPopup::mouseDown(const juce::MouseEvent& event)
-{
-    if (event.originalComponent == this && event.mods.isLeftButtonDown()) requestClose();
 }

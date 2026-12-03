@@ -40,7 +40,7 @@ public:
                                          : std::vector<window_geometry::SnapTarget>{};
         if (const auto* display = juce::Desktop::getInstance().getDisplays()
                                       .getDisplayForRect(dragStartWindowBounds))
-            screenBounds = display->userArea;
+            screenBounds = display->userBounds.toNearestInt();
         else
             screenBounds = dragStartWindowBounds;
         dragStartScreenPosition = event.source.getScreenPosition().roundToInt();

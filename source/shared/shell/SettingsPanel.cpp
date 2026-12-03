@@ -11,8 +11,6 @@
 #include <cmath>
 #include <utility>
 
-using ana::settings_detail::sectionKeys;
-
 namespace
 {
 constexpr float minimumCrossoverGapHz = 1.0f;
@@ -45,7 +43,7 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
                           return juce::String(names[static_cast<size_t>(juce::jlimit(0, 2, juce::roundToInt(value)))]);
                       }),
       screensaverControl(processorRef.getParameters(),PluginProcessor::screensaverParameterId,"SCREEN\nSAVER",[](double v) { return v>=0.5?juce::String("ON"):juce::String("OFF"); }),
-      dockSizeControl(processorRef.getParameters(),PluginProcessor::dockCountParameterId,"DOCK\nSIZE",[](double value) { return juce::String(juce::roundToInt(value)); }),
+      dockSizeControl(processorRef.getParameters(),PluginProcessor::dockSizeParameterId,"DOCK\nSIZE",[](double value) { return juce::String(juce::roundToInt(value)); }),
       oscPanel(processorRef),
       scopSettings(processorRef),
       specSettings(processorRef, false),
@@ -209,7 +207,7 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
     };
 
     for (auto* component : std::initializer_list<juce::Component*> {
-             &scopSettings.addCrossoverButton, &scopSettings.removeCrossoverButton, &scopSettings.equalHeightButton, &scopSettings.crossoverCountControl,
+             &scopSettings.equalHeightButton, &scopSettings.crossoverCountControl,
              &scopSettings.styleControl, &scopSettings.opacityControl, &scopSettings.slopeControl, &scopSettings.linkedNormalizeButton,
              &scopSettings.horizontalZoomButton, &scopSettings.verticalZoomButton,
              &scopSettings.horizontalReadoutsButton, &scopSettings.verticalReadoutsButton,
@@ -303,8 +301,6 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
                 control->setFixedBinding(true);
         }
 
-    scopSettings.addCrossoverButton.onClick = [this] { changeCrossoverCount(1); };
-    scopSettings.removeCrossoverButton.onClick = [this] { changeCrossoverCount(-1); };
     scopSettings.equalHeightAttachment=std::make_unique<SubmoduleButtonAttachment>(processor.getParameters(),PluginProcessor::scopEqualHeightParameterId,scopSettings.equalHeightButton,true);
     scopSettings.equalHeightButton.setClickingTogglesState(true);
     scopSettings.equalHeightButton.onClick = [this]
@@ -317,7 +313,7 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
         if (onDisplaySettingsChanged)
             onDisplaySettingsChanged();
     };
-    scopSettings.crossoverCountControl.setDiscreteSteps(6);
+    scopSettings.crossoverCountControl.setDiscreteSteps(static_cast<int>(scopSettings.crossoverControls.size()) + 1);
     scopSettings.crossoverCountControl.onValueChanged = [this]
     {
         for(size_t index=0;index<processor.getCrossoverCount();++index) constrainFrequency(index);
@@ -735,22 +731,6 @@ void SettingsPanel::timerCallback()
     if (getCorrSettingsMode() != laidOutCorrMode) resized();
 }
 
-void SettingsPanel::changeCrossoverCount(const int delta)
-{
-    const auto currentCount = static_cast<int>(processor.getCrossoverCount());
-    const auto newCount = juce::jlimit(0, static_cast<int>(scopSettings.crossoverControls.size()), currentCount + delta);
-
-    if (newCount != currentCount)
-    {
-        processor.setCrossoverCount(static_cast<size_t>(newCount));
-
-        for (int index = 0; index < newCount; ++index)
-            constrainFrequency(static_cast<size_t>(index));
-    }
-
-    refreshExternalState();
-}
-
 void SettingsPanel::constrainFrequency(const size_t crossoverIndex)
 {
     if (constrainingFrequency || crossoverIndex >= processor.getCrossoverCount())
@@ -820,11 +800,7 @@ void SettingsPanel::refreshExternalState()
     scopSettings.timeBaseButton.setToggleState(scopNote,juce::dontSendNotification);
     scopSettings.timeControl.setVisible(!scopNote);
     scopSettings.timeNoteControl.setVisible(scopNote);
-    scopSettings.addCrossoverButton.setVisible(false);
-    scopSettings.removeCrossoverButton.setVisible(false);
     const auto xovers=processor.getCrossoverCount();
-    scopSettings.addCrossoverButton.setInteractionEnabled(xovers<scopSettings.crossoverControls.size());
-    scopSettings.removeCrossoverButton.setInteractionEnabled(xovers>0);
     for(size_t i=0;i<scopSettings.crossoverControls.size();++i)
     {
         scopSettings.crossoverControls[i]->setVisible(true);

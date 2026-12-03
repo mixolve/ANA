@@ -32,9 +32,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
         juce::StringArray { "REALTIME", "OFFLINE" }, 0,
         juce::AudioParameterChoiceAttributes().withAutomatable(false).withMeta(true)));
     layout.add(std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID { cleanViewParameterId, 1 }, ana::submodules::parameterName(cleanViewParameterId), false,
-        juce::AudioParameterBoolAttributes().withAutomatable(false).withMeta(true)));
-    layout.add(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID { screensaverParameterId, 1 }, ana::submodules::parameterName(screensaverParameterId), false,
         juce::AudioParameterBoolAttributes().withAutomatable(false).withMeta(true)));
     layout.add(std::make_unique<juce::AudioParameterChoice>(
@@ -45,10 +42,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
         juce::ParameterID { specViewParameterId, 1 }, ana::submodules::parameterName(specViewParameterId),
         juce::StringArray { "FREQ", "MAP" }, 0,
         juce::AudioParameterChoiceAttributes().withAutomatable(false).withMeta(true)));
-    layout.add(std::make_unique<juce::AudioParameterInt>(
-        juce::ParameterID { lvlsLoudnessWidthParameterId, 1 }, ana::submodules::parameterName(lvlsLoudnessWidthParameterId),
-        ana::lvls::minimumMeterWidth, ana::lvls::maximumMeterWidth, ana::lvls::defaultMeterWidth,
-        juce::AudioParameterIntAttributes().withAutomatable(false).withMeta(true)));
     juce::StringArray fftSizeChoices;
     for (const auto size : ana::fft::StereoFftStream::supportedFftSizes)
         fftSizeChoices.add(juce::String(size));
@@ -281,7 +274,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
              std::tuple { specCursorReadoutParameterId, true },
              std::tuple { specCursorVerticalReadoutParameterId, true },
              std::tuple { specCursorNotesParameterId, true },
-             std::tuple { specMonitorControlsParameterId, true },
              std::tuple { specHorizontalZoomParameterId, true },
              std::tuple { specVerticalZoomParameterId, true },
              std::tuple { specSplitViewParameterId, false } })
@@ -441,11 +433,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
                       ana::corr::minimumCoefficient, ana::corr::maximumCoefficient,
                       ana::corr::defaultHighCoefficient, ana::corr::coefficientStep);
 
-    layout.add(std::make_unique<juce::AudioParameterInt>(
-        juce::ParameterID { lvlsPeakRmsWidthParameterId, 1 },
-        ana::submodules::parameterName(lvlsPeakRmsWidthParameterId), ana::lvls::minimumMeterWidth, ana::lvls::maximumMeterWidth,
-        ana::lvls::defaultMeterWidth,
-        juce::AudioParameterIntAttributes().withAutomatable(false).withMeta(true)));
 
     layout.add(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID { lvlsPeakRangeHighParameterId, 1 }, ana::submodules::parameterName(lvlsPeakRangeHighParameterId),
@@ -620,9 +607,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
 
     for(int slot=0;slot<HostSlots::count;++slot)
         layout.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { HostSlots::id(slot),1 },juce::String::formatted("%02d-",slot+1)+HostSlots::letter(slot),juce::NormalisableRange<float>(0.0f,1.0f),0.0f));
-    for (const auto* id : { offlineMonitorParameterId, offlineKeepTakeParameterId, offlineRefreshParameterId })
+    for (const auto* id : { offlineMonitorParameterId, offlineKeepSecondTakeParameterId, offlineRefreshParameterId })
         layout.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { id, 1 },
-            juce::String(id) == offlineKeepTakeParameterId ? "UNIT / MAIN / KEEP SECOND"
+            juce::String(id) == offlineKeepSecondTakeParameterId ? "UNIT / MAIN / KEEP SECOND"
                                                         : ana::submodules::parameterName(id), false));
     // Snapshot gains have fixed host IDs; append without shifting existing indices.
     for (int index = 0; index < 64; ++index)
@@ -634,7 +621,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
     addAnimationParameterLayout(result);
     for(const auto* id:{scopEqualHeightParameterId,scopOverallFullParameterId,scopClearParameterId})
         result.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID {id,1},ana::submodules::parameterName(id),false));
-    result.add(std::make_unique<juce::AudioParameterInt>(juce::ParameterID {dockCountParameterId,1},"UNIT / MAIN / DOCK SIZE",1,16,6));
+    result.add(std::make_unique<juce::AudioParameterInt>(juce::ParameterID {dockSizeParameterId,1},"UNIT / MAIN / DOCK SIZE",1,16,6));
     // Keep existing parameter indices unchanged: OVERALL MONITOR is independent
     // of band 1's mode and is used only for the Overall Full display.
     result.add(std::make_unique<juce::AudioParameterChoice>(

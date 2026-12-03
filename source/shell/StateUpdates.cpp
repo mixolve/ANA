@@ -9,23 +9,6 @@ using ana::processor_detail::normalizeLayoutWeights;
 #include <algorithm>
 #include <cmath>
 
-void PluginProcessor::setSpecMonitorMode(const int mode)
-{
-    const auto nextMode = juce::jlimit(
-        0, static_cast<int>(ana::spec::monitorModeCount) - 1, mode);
-    auto* modeParameter = getActiveParameter(specMonitorModeParameterId);
-    if (modeParameter == nullptr)
-        return;
-
-    const auto previousMode = juce::roundToInt(modeParameter->getValue()
-                                               * static_cast<float>(modeParameter->getNumSteps() - 1));
-    if (previousMode == nextMode)
-        return;
-
-    modeParameter->setValueNotifyingHost(modeParameter->convertTo0to1(static_cast<float>(nextMode)));
-    notifyHostOfStateChange();
-}
-
 void PluginProcessor::setCorrMode(const int mode)
 {
     const auto nextMode = juce::jlimit(0, ana::corr::CorrProcessor::modeCount - 1, mode);
@@ -102,26 +85,6 @@ void PluginProcessor::setLastEditorSize(const int width, const int height) noexc
     }
 }
 
-void PluginProcessor::setLvlsSectionWeights(const std::array<float, 3>& weights)
-{
-    auto safeWeights = weights;
-    for (auto& weight : safeWeights)
-    {
-        weight = std::isfinite(weight) ? std::max(0.001f, weight) : 1.0f;
-    }
-
-    normalizeLayoutWeights(safeWeights);
-
-    const auto current = getLvlsSectionWeights();
-    for (size_t index = 0; index < safeWeights.size(); ++index)
-    {
-        if (std::abs(current[index] - safeWeights[index]) <= 1.0e-5f)
-            continue;
-
-        parameters.state.setProperty(lvlsSectionWeightStateKeys[index], safeWeights[index], nullptr);
-    }
-}
-
 void PluginProcessor::setScopBandHeightWeights(
     const std::array<float, ana::dsp::LinkwitzRileyCrossover::numBands>& weights)
 {
@@ -171,18 +134,6 @@ ana::dsp::LinkwitzRileyCrossover::CrossoverFrequencies PluginProcessor::getCross
     }
 
     return frequencies;
-}
-
-void PluginProcessor::setCrossoverCount(const size_t crossoverCount)
-{
-    auto* parameter = getActiveParameter(crossoverCountParameterId);
-    if (parameter == nullptr)
-        return;
-
-    const auto plainValue = static_cast<float>(std::min(crossoverCount, ana::dsp::LinkwitzRileyCrossover::numCrossovers));
-    parameter->beginChangeGesture();
-    parameter->setValueNotifyingHost(parameter->convertTo0to1(plainValue));
-    parameter->endChangeGesture();
 }
 
 void PluginProcessor::setScopSingleViewBand(const int bandIndex)
@@ -288,6 +239,6 @@ void PluginProcessor::requestScopClear()
 
 int PluginProcessor::getCollapsedDockCount() const
 {
-    const auto* value=parameters.getRawParameterValue(dockCountParameterId);
+    const auto* value=parameters.getRawParameterValue(dockSizeParameterId);
     return value!=nullptr?juce::jlimit(1,16,juce::roundToInt(value->load(std::memory_order_relaxed))):6;
 }

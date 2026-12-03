@@ -19,9 +19,7 @@ inline constexpr float maximumPeakHoldMilliseconds = 10000.0f;
 inline constexpr float defaultPeakHoldMilliseconds = 1000.0f;
 inline constexpr float peakHoldStepMilliseconds = 10.0f;
 
-inline constexpr int minimumMeterWidth = 106;
-inline constexpr int maximumMeterWidth = 180;
-inline constexpr int defaultMeterWidth = minimumMeterWidth;
+inline constexpr int meterWidth = 106;
 
 inline constexpr float minimumDisplayDecibels = -99.0f;
 inline constexpr float maximumDisplayDecibels = 12.0f;

@@ -72,12 +72,6 @@ juce::String getReaperSourcePath(const auto getSourceFileName, PCM_source* sourc
     return juce::String::fromUTF8(buffer.data());
 }
 
-juce::String getReaperSourceName(const auto getSourceFileName, PCM_source* source)
-{
-    const auto path = getReaperSourcePath(getSourceFileName, source);
-    return path.isNotEmpty() ? juce::File(path).getFileName() : juce::String();
-}
-
 juce::String getRuntimeObjectId(const char* prefix, const void* object)
 {
     return juce::String(prefix) + juce::String::toHexString(
@@ -509,10 +503,6 @@ std::optional<std::vector<ana::offline::SourceChoice>> ReaperHostBridge::scanTak
         const auto itemGainValue = getMediaItemInfoValue(item, "D_VOL");
         const auto itemGain = std::isfinite(itemGainValue) ? itemGainValue : 1.0;
         auto* activeTake = getActiveTake(item);
-        auto activeSourceName = getReaperSourceName(
-            getMediaSourceFileName,
-            activeTake != nullptr ? getMediaItemTakeSource(activeTake) : nullptr);
-
         const auto takeCount = std::max(0, getMediaItemNumTakes(item));
         // Only the first two takes are relevant to ANA, even if REAPER's
         // active take happens to be #3 or later. Item selection does not
@@ -523,19 +513,15 @@ std::optional<std::vector<ana::offline::SourceChoice>> ReaperHostBridge::scanTak
             if (take == nullptr)
                 continue;
 
-            const auto audioSourceName = getReaperSourceName(
-                getMediaSourceFileName, getMediaItemTakeSource(take));
+            auto* source = getMediaItemTakeSource(take);
             // MONITOR analyses source files on its worker, without ARA source
             // matching. Do not read PCM peaks on the message thread here:
             // frozen/rendered sources can make these host reads block the UI.
             const auto audioContentFingerprint = followSelectedTrack
                 ? std::optional<uint64_t> {}
                 : getReaperAudioContentFingerprint(
-                    getMediaItemTakeSource(take), getMediaSourceLength, getMediaSourceSampleRate,
+                    source, getMediaSourceLength, getMediaSourceSampleRate,
                     getMediaSourceNumChannels, getPeaks);
-            if (activeSourceName.isEmpty())
-                activeSourceName = audioSourceName;
-
             auto takePersistentId = getReaperObjectString(
                 getSetMediaItemTakeInfoString, take, "GUID");
             auto takeId = takePersistentId;
@@ -543,27 +529,13 @@ std::optional<std::vector<ana::offline::SourceChoice>> ReaperHostBridge::scanTak
                 takeId = getRuntimeObjectId("TAKE-", take);
             takeId = "REAPER:" + takeId;
 
-            auto takeName = getReaperObjectString(
-                getSetMediaItemTakeInfoString, take, "P_NAME");
-            if (takeName.isEmpty())
-                takeName = audioSourceName;
-            if (takeName.isEmpty())
-                takeName = "TAKE " + juce::String(takeIndex + 1);
-
-            auto sourceName = activeSourceName;
-            if (sourceName.isEmpty())
-                sourceName = "SOURCE " + juce::String(itemIndex + 1);
-
             const auto playRate = std::max(
                 0.000001, getMediaItemTakeInfoValue(take, "D_PLAYRATE"));
             const auto takeGainValue = getMediaItemTakeInfoValue(take, "D_VOL");
             const auto takeGain = std::isfinite(takeGainValue) ? takeGainValue : 1.0;
             choices.push_back({ itemId,
-                                sourceName,
                                 takeId,
-                                takeName,
                                 takeIndex + 1,
-                                audioSourceName,
                                 takePersistentId,
                                 itemStart,
                                 itemDuration,
@@ -574,9 +546,7 @@ std::optional<std::vector<ana::offline::SourceChoice>> ReaperHostBridge::scanTak
                                 take == activeTake,
                                 audioContentFingerprint.value_or(0),
                                 audioContentFingerprint.has_value(),
-                                getReaperSourcePath(getMediaSourceFileName,
-                                                   getMediaItemTakeSource(take)),
-                                selectionActive });
+                                getReaperSourcePath(getMediaSourceFileName, source) });
         }
     }
 #endif

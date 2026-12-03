@@ -62,14 +62,7 @@ public:
     void setSlotIndicatorVisible(bool visible) { valueBox.setSlotIndicatorVisible(visible); }
     void setMarking(std::function<bool()> selected,std::function<void()> toggle)
     { valueBox.isMarked=std::move(selected); valueBox.onMark=std::move(toggle); }
-    bool isSquareStyle() const noexcept { return squareStyle; }
     void setRangeAdjustmentEnabled(bool enabled);
-    void setTitleTrailingInset(int inset)
-    {
-        titleTrailingInset = juce::jmax(0, inset);
-        resized();
-        repaint();
-    }
     void resetToDefault();
     void paint(juce::Graphics& graphics) override;
     void resized() override;
@@ -117,7 +110,6 @@ private:
     double dragUnitStep = 0.0;
     bool compact = false;
     bool squareStyle = false;
-    int titleTrailingInset = 0;
     LongPressGesture pressGesture;
     bool titleHovered=false;
     HoverAnimation titleHover { *this, false };

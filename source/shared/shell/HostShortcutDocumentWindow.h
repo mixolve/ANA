@@ -2,9 +2,7 @@
 #include <JuceHeader.h>
 #include "AuxiliaryWindowFocus.h"
 #include "AuxiliaryBackgroundDrag.h"
-#include "SvgExport.h"
-#include "ViewportOverflow.h"
-class HostShortcutDocumentWindow : public juce::DocumentWindow, public ana::svg_export::Layout, private juce::FocusChangeListener
+class HostShortcutDocumentWindow : public juce::DocumentWindow, private juce::FocusChangeListener
 {
 public:
     enum class Side
@@ -18,9 +16,6 @@ public:
           side(sideIn)
     {
         juce::Desktop::getInstance().addFocusChangeListener(this);
-       #if JUCE_MAC
-        svgMonitor = ana::svg_export::installKeyboardShortcut(*this);
-       #endif
     }
 
     ~HostShortcutDocumentWindow() override
@@ -31,40 +26,9 @@ public:
         backgroundDrag.detach();
         juce::Desktop::getInstance().removeFocusChangeListener(this);
        #if JUCE_MAC
-        ana::svg_export::removeKeyboardShortcut(svgMonitor);
-       #endif
-       #if JUCE_MAC
         if (previousKeyWindow != nullptr)
             setAuxiliaryTextInputActive(*this, false, previousKeyWindow);
        #endif
-    }
-
-    int getSvgExportCanvasHeight() const override
-    { return getHeight() + gui_export_layout::viewportOverflow(*this); }
-    void prepareSvgExportLayout(int height) override
-    {
-        if (auto* content = getContentComponent())
-        {
-            exportContent = content;
-            originalContentBounds = content->getBounds();
-            content->setSize(content->getWidth(), content->getHeight() + juce::jmax(0, height - getHeight()));
-        }
-    }
-    void finishSvgExportLayout() override
-    {
-        if (exportContent != nullptr) exportContent->setBounds(originalContentBounds);
-        exportContent = nullptr;
-    }
-    bool keyPressed(const juce::KeyPress& key) override
-    {
-        const auto mods = key.getModifiers();
-        if (mods.isCtrlDown() && mods.isAltDown() && mods.isShiftDown()
-           #if JUCE_MAC
-            && !mods.isCommandDown()
-           #endif
-            && (key.getKeyCode() == 'E' || key.getKeyCode() == 'e'))
-        { ana::svg_export::chooseFile(*this); return true; }
-        return juce::DocumentWindow::keyPressed(key);
     }
 
     juce::BorderSize<int> getBorderThickness() const override
@@ -174,16 +138,6 @@ protected:
     }
 
 private:
-    void childBoundsChanged(juce::Component* child) override
-    {
-        // Expanding owned export content must not resize the native host window.
-        if (exportContent == nullptr) juce::DocumentWindow::childBoundsChanged(child);
-    }
-    juce::Component::SafePointer<juce::Component> exportContent;
-    juce::Rectangle<int> originalContentBounds;
-   #if JUCE_MAC
-    void* svgMonitor = nullptr;
-   #endif
     void globalFocusChanged(juce::Component* focused) override
     {
         const auto active = focused != nullptr && isParentOf(focused)
@@ -205,7 +159,7 @@ private:
         targetBounds.setPosition(x, ownerBounds.getY());
 
         if (const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect(ownerBounds))
-            targetBounds = targetBounds.constrainedWithin(display->userArea);
+            targetBounds = targetBounds.constrainedWithin(display->userBounds.toNearestInt());
 
         setBounds(targetBounds);
     }

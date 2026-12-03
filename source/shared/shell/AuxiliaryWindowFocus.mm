@@ -104,6 +104,7 @@ bool auxiliaryWindowIsUnderPointer(juce::Component& component)
 void* installAuxiliaryReturnShortcut(juce::Component& component, std::function<bool()> onReturn)
 {
     const juce::Component::SafePointer<juce::Component> target(&component);
+    __block NSTimeInterval lastReturnKeyDown = -1.0;
     id monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
         handler:^NSEvent*(NSEvent* event)
         {
@@ -111,13 +112,17 @@ void* installAuxiliaryReturnShortcut(juce::Component& component, std::function<b
                 | NSEventModifierFlagOption | NSEventModifierFlagCommand;
             // The auxiliary peer normally passes keystrokes to the host.
             if ((event.keyCode != 36 && event.keyCode != 76) || (event.modifierFlags & modifiers) != 0
-                || event.isARepeat || target == nullptr || !target->isShowing())
+                || target == nullptr || !target->isShowing())
                 return event;
             auto* window = nativeWindowFor(*target);
             if (window == nil || (event.window != window && !auxiliaryWindowIsUnderPointer(*target)))
                 return event;
             if (event.window != window && [event.window.firstResponder isKindOfClass:[NSTextView class]])
                 return event;
+            // A held Return must not open search after the first keydown commits an editor.
+            if (event.isARepeat) return nil;
+            if (juce::exactlyEqual(lastReturnKeyDown, event.timestamp)) return event;
+            lastReturnKeyDown = event.timestamp;
             return onReturn() ? nil : event;
         }];
     return [monitor retain];

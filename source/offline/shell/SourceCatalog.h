@@ -3,8 +3,6 @@
 #include "offline/shell/SourceChoice.h"
 
 #include <JuceHeader.h>
-
-
 #include <vector>
 
 namespace ana::offline
@@ -21,14 +19,7 @@ std::vector<offline::SourceChoice> makeSourceChoices(
 
 bool matchesSelection(const juce::ARAPlaybackRegion& playbackRegion,
                       const std::vector<offline::SourceChoice>& choices,
-                             const juce::String& sourceId,
                              int takeNumber);
-
-juce::ARAAudioModification* findTakeModification(
-    ARA::PlugIn::DocumentController* documentController,
-    const std::vector<offline::SourceChoice>& choices,
-    const juce::String& sourceId,
-    int takeNumber);
 
 juce::ARAAudioSource* findHostTakeAudioSource(
     ARA::PlugIn::DocumentController* documentController,

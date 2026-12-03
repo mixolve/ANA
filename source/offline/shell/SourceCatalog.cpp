@@ -172,8 +172,6 @@ std::vector<offline::SourceChoice> makeSourceChoices(
 {
     std::vector<offline::SourceChoice> choices;
     std::set<std::string> seenChoices;
-    std::map<juce::String, int> sourceLabelCounts;
-    std::map<juce::String, juce::String> sourceLabels;
     std::map<juce::String, int> takeCountsBySource;
 
     const auto append = [&] (juce::ARAAudioSource* source,
@@ -191,47 +189,8 @@ std::vector<offline::SourceChoice> makeSourceChoices(
         if (! seenChoices.insert((sourceId + "\n" + takeId).toStdString()).second)
             return;
 
-        const char* utf8SourceName = source->getName();
-        const char* utf8TakeName = modification->getEffectiveName();
-
-        if (utf8TakeName == nullptr || *utf8TakeName == '\0')
-            utf8TakeName = playbackRegion != nullptr ? playbackRegion->getEffectiveName() : nullptr;
-
-        auto sourceName = juce::String();
-        if (const auto existingLabel = sourceLabels.find(sourceId);
-            existingLabel != sourceLabels.end())
-            sourceName = existingLabel->second;
-        auto takeName = utf8TakeName != nullptr
-            ? juce::String::fromUTF8(utf8TakeName)
-            : juce::String();
-
-        if (sourceName.isEmpty())
-        {
-            const char* utf8RegionName = playbackRegion != nullptr
-                ? playbackRegion->getEffectiveName()
-                : nullptr;
-            sourceName = utf8RegionName != nullptr
-                ? juce::String::fromUTF8(utf8RegionName)
-                : utf8SourceName != nullptr ? juce::String::fromUTF8(utf8SourceName)
-                                            : juce::String();
-            if (sourceName.isEmpty())
-                sourceName = "SOURCE " + juce::String(static_cast<int>(sourceLabels.size() + 1));
-
-            auto& sourceOccurrence = sourceLabelCounts[sourceName];
-            ++sourceOccurrence;
-            if (sourceOccurrence > 1)
-                sourceName += " " + juce::String(sourceOccurrence);
-            sourceLabels[sourceId] = sourceName;
-        }
-
-        if (takeName.isEmpty())
-            takeName = "TAKE " + juce::String(static_cast<int>(choices.size() + 1));
-
         const auto takeNumber = ++takeCountsBySource[sourceId];
-        choices.push_back({ sourceId, sourceName, takeId, takeName, takeNumber,
-                            utf8SourceName != nullptr
-                                ? juce::File(juce::String::fromUTF8(utf8SourceName)).getFileName()
-                                : juce::String(),
+        choices.push_back({ sourceId, takeId, takeNumber,
                             juce::String::fromUTF8(source->getPersistentID().c_str()),
                             0.0, 0.0, 0.0, 1.0, 1.0, false, playbackRegion != nullptr,
                             0, false, {} });
@@ -273,14 +232,8 @@ std::vector<offline::SourceChoice> makeSourceChoices(
 
 bool matchesSelection(const juce::ARAPlaybackRegion& playbackRegion,
                              const std::vector<offline::SourceChoice>& choices,
-                             const juce::String& sourceId,
                              const int takeNumber)
 {
-    if (sourceId.isNotEmpty() && getLogicalSourceId(playbackRegion) != sourceId)
-        return false;
-
-    if (takeNumber <= 0)
-        return getTakeNumber(playbackRegion, choices) == 1;
     const auto logicalSourceId = getLogicalSourceId(playbackRegion);
     const auto hasSecond = takeNumber == 2 && std::any_of(choices.begin(), choices.end(),
         [&logicalSourceId] (const auto& choice)
@@ -288,39 +241,6 @@ bool matchesSelection(const juce::ARAPlaybackRegion& playbackRegion,
             return choice.sourceId == logicalSourceId && choice.takeNumber == 2;
         });
     return getTakeNumber(playbackRegion, choices) == (hasSecond ? 2 : 1);
-}
-
-juce::ARAAudioModification* findTakeModification(
-    ARA::PlugIn::DocumentController* documentController,
-    const std::vector<offline::SourceChoice>& choices,
-    const juce::String& sourceId,
-    const int takeNumber)
-{
-    auto* document = documentController != nullptr ? documentController->getDocument() : nullptr;
-    if (document == nullptr || takeNumber <= 0)
-        return nullptr;
-
-    const auto selectedChoice = std::find_if(choices.begin(), choices.end(),
-        [&] (const auto& choice)
-        {
-            if (sourceId.isNotEmpty() && choice.sourceId != sourceId)
-                return false;
-            const auto hasSecond = takeNumber == 2 && std::any_of(choices.begin(), choices.end(),
-                [&choice] (const auto& candidate)
-                {
-                    return candidate.sourceId == choice.sourceId && candidate.takeNumber == 2;
-                });
-            return choice.takeNumber == (hasSecond ? 2 : 1);
-        });
-    if (selectedChoice == choices.end())
-        return nullptr;
-
-    for (auto* source : document->getAudioSources<juce::ARAAudioSource>())
-        for (auto* modification : source->getAudioModifications<juce::ARAAudioModification>())
-            if (getTakeId(modification, modification) == selectedChoice->takeId)
-                return modification;
-
-    return nullptr;
 }
 
 juce::ARAAudioSource* findHostTakeAudioSource(

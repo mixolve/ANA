@@ -19,8 +19,8 @@ public:
     explicit RealtimeScopView(PluginProcessor& processorRef);
 
     void setFrozen(bool shouldFreeze);
+    bool isFrozen() const noexcept { return frozen; }
     void setFullSourceView(bool shouldShowFullSource);
-    void clearHistory();
     void refreshDisplaySettings();
     void paint(juce::Graphics& graphics) override;
     void resized() override;
@@ -28,6 +28,7 @@ public:
 private:
     uint64_t clearRevision=0;
     void timerCallback() override;
+    void clearHistory();
     void resetHistory();
     void resizeHistory(size_t newColumnCount);
     void clearBandHistory(size_t bandIndex) override;

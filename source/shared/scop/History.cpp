@@ -152,11 +152,6 @@ void ScopHistory::accumulateBand(const size_t bandIndex, const AnalysisChannelSa
     }
 }
 
-void ScopHistory::accumulateWideband(const AnalysisChannelSamples& samples) noexcept
-{
-    accumulateWidebandExtrema(samples, samples);
-}
-
 void ScopHistory::accumulateWidebandExtrema(const AnalysisChannelSamples& minimums,
                                             const AnalysisChannelSamples& maximums) noexcept
 {

@@ -45,7 +45,7 @@ PluginProcessor::PluginProcessor()
       })
 {
     offlineControlIndices = { parameters.getParameter(offlineMonitorParameterId)->getParameterIndex(),
-        parameters.getParameter(offlineKeepTakeParameterId)->getParameterIndex(),
+        parameters.getParameter(offlineKeepSecondTakeParameterId)->getParameterIndex(),
         parameters.getParameter(offlineRefreshParameterId)->getParameterIndex() };
     scopActionIndices={parameters.getParameter(scopEqualHeightParameterId)->getParameterIndex(),parameters.getParameter(scopOverallFullParameterId)->getParameterIndex(),parameters.getParameter(scopClearParameterId)->getParameterIndex()};
     displayChoiceIndex=parameters.getParameter(displayChoiceParameterId)->getParameterIndex();
@@ -143,7 +143,7 @@ void PluginProcessor::handleAsyncUpdate()
     }
     const auto offlineChanges = pendingOfflineControls.exchange(0);
     if (offlineChanges & 1u) setOfflineMonitorLocation(parameters.getParameter(offlineMonitorParameterId)->getValue() >= 0.5f);
-    if (offlineChanges & 2u) setOfflineKeepSecondTake(parameters.getParameter(offlineKeepTakeParameterId)->getValue() >= 0.5f);
+    if (offlineChanges & 2u) setOfflineKeepSecondTake(parameters.getParameter(offlineKeepSecondTakeParameterId)->getValue() >= 0.5f);
     if ((offlineChanges & 4u) && parameters.getParameter(offlineRefreshParameterId)->getValue() >= 0.5f)
     {
         if (isOfflineMode()) forceOfflineRefresh();
@@ -288,16 +288,6 @@ void PluginProcessor::getStateInformation(juce::MemoryBlock& destination)
     const juce::ScopedLock slotLock(hostSlots->snapshotLock());
     hostSlots->sync();
     auto state = parameters.copyState();
-    // CLEAN VIEW is session-only: never save a state that can hide the controls on reopen.
-    if (auto clean = state.getChildWithProperty("id", cleanViewParameterId); clean.isValid())
-        clean.setProperty("value", 0.0f, nullptr);
-    state.setProperty(offlineAutomaticRefreshStateKey,
-                      offlineAutomaticRefresh.load(std::memory_order_acquire), nullptr);
-    {
-        const juce::ScopedLock scopedLock(offlineSelectionLock);
-        state.setProperty(offlineSourceStateKey, selectedOfflineSourceId, nullptr);
-    }
-    state.setProperty(offlineTakeNumberStateKey, getSelectedOfflineTakeNumber(), nullptr);
     const auto editorWidth = lastEditorWidth.load(std::memory_order_relaxed);
     const auto editorHeight = lastEditorHeight.load(std::memory_order_relaxed);
 
@@ -332,30 +322,16 @@ void PluginProcessor::setStateInformation(const void* data, const int sizeInByte
             cancelPendingUpdate(); pendingDisplaySelection.store(-1); pendingOfflineControls.store(0); pendingScopActions.store(0); pendingCorrModeUpdate.store(false);
             parameters.state.removeListener(this);
             parameters.replaceState(savedState);
-            // The stored module and SPEC view are authoritative. Rebuild DISPLAY
-            // so projects with the old seven choices keep the same page.
+            // DISPLAY mirrors the selected analyzer and SPEC view.
             auto* display = parameters.getParameter(displayChoiceParameterId);
             display->setValueNotifyingHost(display->convertTo0to1(static_cast<float>(getDisplayChoiceIndex())));
             parameters.getParameter(scopClearParameterId)->setValueNotifyingHost(0.0f);
-            parameters.getParameter(cleanViewParameterId)->setValueNotifyingHost(0.0f);
             if (const auto* mode = getRawParameterValue(corrModeParameterId))
                 constrainCorrRangeForMode(juce::roundToInt(mode->load(std::memory_order_relaxed)));
 
-            {
-                const juce::ScopedLock scopedLock(offlineSelectionLock);
-                selectedOfflineSourceId = parameters.state.getProperty(
-                    offlineSourceStateKey, juce::String()).toString();
-            }
             const auto monitor = parameters.getParameter(offlineMonitorParameterId)->getValue() >= 0.5f;
-            offlineAutomaticRefresh.store(static_cast<bool>(parameters.state.getProperty(
-                offlineAutomaticRefreshStateKey, true)), std::memory_order_release);
-            const auto savedKeepSecond = parameters.getParameter(offlineKeepTakeParameterId)->getValue() >= 0.5f;
-            // Older projects saved independent TRACK and MONITOR choices. Keep
-            // the selection of the mode the project was saved in.
-            const auto keepTake = monitor ? savedKeepSecond
-                : static_cast<int>(parameters.state.getProperty(offlineTakeNumberStateKey, savedKeepSecond ? 2 : 1)) == 2;
+            const auto keepTake = parameters.getParameter(offlineKeepSecondTakeParameterId)->getValue() >= 0.5f;
             offlineKeepSecondTake.store(keepTake, std::memory_order_release);
-            parameters.state.setProperty(offlineTakeNumberStateKey, keepTake ? 2 : 1, nullptr);
             {
                 const juce::ScopedLock scopedLock(offlineSelectionLock);
                 offlineAnalysisSourcesInitialised = false;
@@ -363,12 +339,11 @@ void PluginProcessor::setStateInformation(const void* data, const int sizeInByte
             offlineMonitorLocation.store(monitor, std::memory_order_release);
             monitorHostBridge.setEnabled(monitor);
             parameters.getParameter(offlineMonitorParameterId)->setValueNotifyingHost(monitor ? 1.0f : 0.0f);
-            parameters.getParameter(offlineKeepTakeParameterId)->setValueNotifyingHost(isOfflineKeepSecondTake() ? 1.0f : 0.0f);
+            parameters.getParameter(offlineKeepSecondTakeParameterId)->setValueNotifyingHost(isOfflineKeepSecondTake() ? 1.0f : 0.0f);
             parameters.getParameter(offlineRefreshParameterId)->setValueNotifyingHost(0.0f);
             if (oscController != nullptr)
                 oscController->applySettingsAsync(getOscSettings());
-            syncOfflineAnalysisSources(true);
-            refreshOfflineSelection(getSourceChoices());
+            syncOfflineAnalysisSources();
 
             lastEditorWidth.store(
                 std::max(0, static_cast<int>(parameters.state.getProperty(editorWidthStateKey, 0))),

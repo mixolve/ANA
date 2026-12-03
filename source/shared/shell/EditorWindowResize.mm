@@ -74,3 +74,44 @@ void EditorWindowResize::end()
     delete static_cast<WindowResizeState*>(state);
     state = nullptr;
 }
+
+namespace editor_window_resize
+{
+void* installSquareResizeShortcut(juce::Component& editor, std::function<void()> onToggle)
+{
+    const juce::Component::SafePointer<juce::Component> target(&editor);
+    id monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+        handler:^NSEvent*(NSEvent* event)
+        {
+            const auto flags = event.modifierFlags;
+            constexpr auto modifiers = NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift;
+            // Match the physical R key because Option changes the character.
+            if (event.keyCode != 15 || (flags & modifiers) != modifiers || (flags & NSEventModifierFlagCommand) != 0
+                || target == nullptr || !target->isShowing())
+                return event;
+
+            auto* view = static_cast<NSView*>(target->getWindowHandle());
+            if (view == nil || event.window != view.window)
+                return event;
+            if (target->getScreenBounds().getWidth() < view.window.contentView.bounds.size.width * 0.65
+                && !target->hasKeyboardFocus(true)
+                && !target->getScreenBounds().contains(juce::Desktop::getMousePosition()))
+                return event;
+
+            if (!event.isARepeat)
+                juce::MessageManager::callAsync([target, onToggle]
+                {
+                    if (target != nullptr && target->isShowing()) onToggle();
+                });
+            return nil;
+        }];
+    return [monitor retain];
+}
+
+void removeSquareResizeShortcut(void* monitor)
+{
+    if (monitor == nullptr) return;
+    [NSEvent removeMonitor:static_cast<id>(monitor)];
+    [static_cast<id>(monitor) release];
+}
+}

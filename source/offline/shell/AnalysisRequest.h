@@ -31,7 +31,6 @@ struct AnalysisRequest
     int corrFftSize = fft::StereoFftStream::defaultFftSize;
     float corrFftOverlap = fft::StereoFftStream::defaultOverlap;
     int corrMode = 0;
-    juce::String sourceId;
     int takeNumber = 0;
     std::vector<SourceChoice> sourceChoices;
     bool useHostTakeChoices = false;
@@ -56,7 +55,6 @@ struct AnalysisRequest
             ! hasHostSourceChoices() && ! other.hasHostSourceChoices();
 
         if (analyzerPage != other.analyzerPage
-            || sourceId != other.sourceId
             || takeNumber != other.takeNumber
             || sourceChoices != other.sourceChoices
             || useHostTakeChoices != other.useHostTakeChoices

@@ -118,7 +118,7 @@ private:
             { "KEEP SECOND", "Keeps the second take when updating the monitored track." },
             { "REFRESH", "Forces a fresh offline analysis, including when MONITOR is active." },
             { "BACK", "Returns to the settings controls." },
-            { "ABOUT", "Opens information about ANA." },
+            { "ABOUT", "Opens information about ANA. Use BACK to return." },
             { "OSC", "Enables Open Sound Control input and feedback." },
             { "IN PORT", "Sets the UDP port where ANA receives OSC messages." },
             { "OUT PORT", "Sets the UDP port where ANA sends OSC feedback." },

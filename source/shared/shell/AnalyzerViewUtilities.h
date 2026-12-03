@@ -15,13 +15,6 @@ namespace ana::ui::analyzer_detail
 {
 inline constexpr int bandRangeSliderHeight = ana::scop::bandRangeSliderHeight;
 inline constexpr int bandZoomSliderWidth = bandRangeSliderHeight;
-inline int topRightOverlayWidth(const juce::Component& component)
-{
-    for(auto* current=&component;current!=nullptr;current=current->getParentComponent())
-        if(current->getProperties().contains("topRightOverlayWidth")) return int(current->getProperties()["topRightOverlayWidth"]);
-    return 0;
-}
-
 inline int topLeftOverlayWidth(const juce::Component& component)
 {
     for(auto* current=&component;current!=nullptr;current=current->getParentComponent())
@@ -93,56 +86,22 @@ inline void clearCursorReadouts(juce::Label& horizontal, juce::Label& notes, juc
         label->setText({}, juce::dontSendNotification);
 }
 
-enum class CursorHoverUpdate { none, readouts, readoutsAndRepaint };
-
-// Shared SPEC cursor hover state. Returns what the caller must refresh:
-// readouts only, readouts plus repaint, or nothing.
-inline CursorHoverUpdate trackCursorHover(bool& inside, juce::Point<float>& cursor,
-                                          const juce::Rectangle<float> plotBounds,
-                                          const juce::Point<float> position,
-                                          const bool cleanView) noexcept
-{
-    if (cleanView)
-    {
-        inside = false;
-        return CursorHoverUpdate::readouts;
-    }
-
-    if (! plotBounds.contains(position))
-    {
-        if (! inside)
-            return CursorHoverUpdate::none;
-        inside = false;
-        return CursorHoverUpdate::readoutsAndRepaint;
-    }
-
-    if (inside && cursor == position)
-        return CursorHoverUpdate::none;
-
-    inside = true;
-    cursor = position;
-    return CursorHoverUpdate::readoutsAndRepaint;
-}
-
 template <typename UpdateReadouts>
 inline void handleCursorHover(juce::Component& view, bool& inside,
                               juce::Point<float>& cursor,
                               const juce::Rectangle<float> plotBounds,
                               const juce::Point<float> position,
-                              const bool cleanView, UpdateReadouts&& updateReadouts)
+                              UpdateReadouts&& updateReadouts)
 {
-    switch (trackCursorHover(inside, cursor, plotBounds, position, cleanView))
-    {
-        case CursorHoverUpdate::readouts:
-            updateReadouts();
-            break;
-        case CursorHoverUpdate::readoutsAndRepaint:
-            updateReadouts();
-            view.repaint();
-            break;
-        case CursorHoverUpdate::none:
-            break;
-    }
+    const auto nextInside = plotBounds.contains(position);
+    if (inside == nextInside && (!inside || cursor == position))
+        return;
+
+    inside = nextInside;
+    if (inside)
+        cursor = position;
+    updateReadouts();
+    view.repaint();
 }
 
 inline juce::Rectangle<float> specPlotBounds(const juce::Component& view,
@@ -152,8 +111,6 @@ inline juce::Rectangle<float> specPlotBounds(const juce::Component& view,
                                              const bool horizontalZoomInMap) noexcept
 {
     auto bounds = view.getLocalBounds().toFloat();
-    if (processor.isCleanView())
-        return bounds;
 
     const auto* horizontalZoom = processor.getRawParameterValue(
         PluginProcessor::specHorizontalZoomParameterId);

@@ -36,7 +36,7 @@ inline int minimumMainEditorWidth() noexcept
 
     // LVLS OTHERS must have enough space for *two* columns at the minimum
     // editor size, even after padding and the two inter-section gaps.
-    const auto meterColumn = juce::jmax(ana::lvls::minimumMeterWidth + 2,
+    const auto meterColumn = juce::jmax(ana::lvls::meterWidth + 2,
                                        textControlWidth(7));
     const auto peakWidth = 2 * meterColumn + gap.pixels();
     const auto loudnessWidth = 3 * meterColumn + 2 * gap.pixels();

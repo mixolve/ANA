@@ -2,6 +2,7 @@
 
 #if JUCE_WINDOWS
 #include <windows.h>
+#include <map>
 #include <vector>
 
 namespace window_geometry
@@ -9,6 +10,14 @@ namespace window_geometry
 namespace
 {
 int dragCursorHideCalls = 0;
+
+struct PinState
+{
+    int users = 0;
+    bool raised = false;
+};
+std::map<HWND, PinState> pinnedWindows;
+constexpr UINT pinFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
 
 HWND getWindow(juce::Component& component)
 {
@@ -27,6 +36,37 @@ bool canResizeNativeWindow(juce::Component& component)
         juce::Rectangle<int>(content.left, content.top, content.right-content.left, content.bottom-content.top));
     const auto editor = component.getScreenBounds();
     return editor.getWidth() >= logical.getWidth() * 0.65 && editor.getHeight() >= logical.getHeight() * 0.65;
+}
+
+void MainWindowPin::update(juce::Component& editor, bool enabled)
+{
+    auto* next = enabled && editor.isShowing() && canResizeNativeWindow(editor) ? getWindow(editor) : nullptr;
+    if (next != window)
+    {
+        reset();
+        if (next == nullptr) return;
+
+        ++pinnedWindows[next].users;
+        window = next;
+    }
+    if (next != nullptr && (GetWindowLongPtrW(next, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0)
+        pinnedWindows.at(next).raised |= SetWindowPos(next, HWND_TOPMOST, 0, 0, 0, 0, pinFlags) != FALSE;
+}
+
+void MainWindowPin::reset()
+{
+    auto* previous = static_cast<HWND>(window);
+    if (previous == nullptr) return;
+    window = nullptr;
+
+    const auto entry = pinnedWindows.find(previous);
+    if (--entry->second.users == 0)
+    {
+        const auto raised = entry->second.raised;
+        pinnedWindows.erase(entry);
+        if (raised && IsWindow(previous))
+            SetWindowPos(previous, HWND_NOTOPMOST, 0, 0, 0, 0, pinFlags);
+    }
 }
 
 juce::Point<int> getHostContentSize(juce::Component& component)
@@ -64,7 +104,7 @@ std::vector<SnapTarget> getSnapTargets(juce::Component& component)
     std::vector<SnapTarget> targets;
     for (const auto& display : juce::Desktop::getInstance().getDisplays().displays)
     {
-        const auto area = display.userArea;
+        const auto area = display.userBounds.toNearestInt();
         targets.push_back({ { area.getX(), area.getY(), area.getWidth(), area.getHeight() }, true });
     }
     struct Context { HWND own; std::vector<SnapTarget>& targets; } context { getWindow(component), targets };
@@ -158,6 +198,9 @@ DragCursorImage getWindowDragCursorImage(juce::Component& component)
 #elif ! JUCE_MAC
 namespace window_geometry
 {
+void MainWindowPin::update(juce::Component&, bool) {}
+void MainWindowPin::reset() {}
+
 bool canResizeNativeWindow(juce::Component& component) { return component.getTopLevelComponent()->isOnDesktop(); }
 
 juce::Point<int> getHostContentSize(juce::Component&) { return {}; }
@@ -178,7 +221,7 @@ std::vector<SnapTarget> getSnapTargets(juce::Component&)
     std::vector<SnapTarget> targets;
     for (const auto& display : juce::Desktop::getInstance().getDisplays().displays)
     {
-        const auto area = display.userArea;
+        const auto area = display.userBounds.toNearestInt();
         targets.push_back({ { area.getX(), area.getY(), area.getWidth(), area.getHeight() }, true });
     }
     return targets;

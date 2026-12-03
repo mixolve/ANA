@@ -55,8 +55,6 @@ public:
     void resized() override;
     void mouseDown(const juce::MouseEvent& event) override;
     std::function<void(bool)> onFreezeChanged;
-    std::function<void()> onOverallFull;
-    std::function<void()> onScopClear;
     std::function<void()> onDisplaySettingsChanged;
     std::function<void()> onScopBandLayoutChanged;
     std::function<void(bool)> onScopLinkedNormalizeChanged;
@@ -72,7 +70,6 @@ private:
     void configureControl(juce::Component* child);
     std::array<juce::Component::SafePointer<ControlButton>,4> mainActions;
     void timerCallback() override;
-    void changeCrossoverCount(int delta);
     void constrainFrequency(size_t crossoverIndex);
     void refreshVisibilityLayout();
     int getCorrSettingsMode() const noexcept;

@@ -36,15 +36,10 @@ OscPanel::OscPanel(PluginProcessor& owner) : processor(owner)
     outputPortButton.valueTextProvider=[this] { return juce::String(processor.getOscSettings().outputPort); };
     outputHostButton.valueTextProvider=[this] { return processor.getOscSettings().outputHost; };
 
-    const auto identify = [] (juce::Component& component, const char* id, const char* role)
-    {
-        component.setComponentID(id);
-        component.getProperties().set("svgExportRole", role);
-    };
-    identify(inputPortButton, "osc-input-port-value", "value");
-    identify(outputPortButton, "osc-output-port-value", "value");
-    identify(outputHostButton, "osc-output-host-value", "value");
-    identify(statusControl, "osc-status", "value");
+    inputPortButton.setComponentID("osc-input-port-value");
+    outputPortButton.setComponentID("osc-output-port-value");
+    outputHostButton.setComponentID("osc-output-host-value");
+    statusControl.setComponentID("osc-status");
     statusControl.setSquareStyle(true);
     statusControl.setSlotIndicatorVisible(false);
     statusControl.setInterceptsMouseClicks(false, false);

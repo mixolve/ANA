@@ -66,12 +66,9 @@ void PluginProcessor::requestOfflineAnalysis(const size_t columnCount, const boo
         return;
     const auto pendingRefresh = offlineRefreshPending.exchange(false, std::memory_order_acq_rel);
     const auto shouldForceRefresh = forceRefresh || pendingRefresh;
-    syncOfflineAnalysisSources();
     const auto crossoverCount = getCrossoverCount();
     const auto frequencies = getCrossoverFrequencies();
     const auto sourceChoices = getSourceChoices();
-    refreshOfflineSelection(sourceChoices);
-    const juce::String sourceId; // Automatic: all items on the current track, or selected items.
     const auto takeNumber = getSelectedOfflineTakeNumber();
     const auto& fftSizes = ana::fft::StereoFftStream::supportedFftSizes;
     const auto* specFftSizeValue = getRawParameterValue(specFftSizeParameterId);
@@ -120,7 +117,6 @@ void PluginProcessor::requestOfflineAnalysis(const size_t columnCount, const boo
     if (const auto* mode = getRawParameterValue(corrModeParameterId))
         request.corrMode = juce::jlimit(0, ana::corr::CorrProcessor::modeCount - 1,
                                  juce::roundToInt(mode->load(std::memory_order_relaxed)));
-    request.sourceId = sourceId;
     request.takeNumber = takeNumber;
     request.sourceChoices = sourceChoices;
     request.useHostTakeChoices = usesHostFileAnalysis();
@@ -148,12 +144,7 @@ void PluginProcessor::requestOfflineAnalysis(const size_t columnCount, const boo
         // renderer is removed and reattached without a media edit.
         request.useHostTakeChoices = true;
         for (auto& choice : request.sourceChoices)
-        {
-            // The offline worker selects takes by number. REAPER's active
-            // take and its label only describe the current playback choice.
-            choice.activeTake = false;
-            choice.sourceName.clear();
-        }
+            choice.activeTake = false; // The offline worker selects takes by number.
         hostAnalysisWorker.request(std::move(request), shouldForceRefresh);
         return;
     }
@@ -302,28 +293,8 @@ void PluginProcessor::setOfflineMonitorLocation(const bool requestedMonitor)
     forceOfflineRefresh();
 }
 
-bool PluginProcessor::shouldAutomaticallyRefreshOfflineSources() const noexcept
+void PluginProcessor::syncOfflineAnalysisSources()
 {
-    // MONITOR follows host selection even if automatic TRACK refresh is disabled.
-    return isOfflineMonitorLocation() || offlineAutomaticRefresh.load(std::memory_order_acquire);
-}
-
-void PluginProcessor::setOfflineAutomaticRefresh(const bool automatic)
-{
-    if (offlineAutomaticRefresh.exchange(automatic, std::memory_order_acq_rel) == automatic)
-        return;
-    parameters.state.setProperty(offlineAutomaticRefreshStateKey, automatic, nullptr);
-    if (automatic)
-        forceOfflineRefresh();
-}
-
-void PluginProcessor::syncOfflineAnalysisSources(const bool force)
-{
-    {
-        const juce::ScopedLock scopedLock(offlineSelectionLock);
-        if (! force && ! shouldAutomaticallyRefreshOfflineSources() && offlineAnalysisSourcesInitialised)
-            return;
-    }
     const auto& bridge = isOfflineMonitorLocation() ? monitorHostBridge : reaperHostBridge;
     if (! bridge.hasTakeCatalogue())
         return;
@@ -332,32 +303,21 @@ void PluginProcessor::syncOfflineAnalysisSources(const bool force)
     const auto trackName = bridge.getTrackName();
     {
         const juce::ScopedLock scopedLock(offlineSelectionLock);
-        offlineAnalysisSourceChoices = choices;
+        offlineAnalysisSourceChoices = std::move(choices);
         offlineAnalysisTrackNumber = trackNumber;
         offlineAnalysisTrackName = trackName;
         offlineAnalysisSourcesInitialised = true;
     }
-    refreshOfflineSelection(choices);
 }
 
 void PluginProcessor::forceOfflineRefresh()
 {
     auto& bridge = isOfflineMonitorLocation() ? monitorHostBridge : reaperHostBridge;
     bridge.refresh();
-    syncOfflineAnalysisSources(true);
+    syncOfflineAnalysisSources();
     // The active view supplies the appropriate MAP raster or SCOP geometry
     // on its next timer tick; force even when source metadata is unchanged.
     offlineRefreshPending.store(true, std::memory_order_release);
-}
-
-void PluginProcessor::refreshOfflineSelection(const std::vector<ana::offline::SourceChoice>& choices)
-{
-    if (restoringState.load(std::memory_order_acquire) || choices.empty()) return;
-    const auto& bridge = isOfflineMonitorLocation() ? monitorHostBridge : reaperHostBridge;
-    if (bridge.isAvailable() && ! bridge.hasTakeCatalogue()) return;
-
-    if (getSelectedOfflineSourceId().isNotEmpty())
-        setSelectedOfflineSourceId({});
 }
 
 bool PluginProcessor::isOfflineKeepSecondTake() const noexcept
@@ -367,40 +327,18 @@ bool PluginProcessor::isOfflineKeepSecondTake() const noexcept
 
 void PluginProcessor::setOfflineKeepSecondTake(const bool keep)
 {
-    auto* parameter = parameters.getParameter(offlineKeepTakeParameterId);
+    auto* parameter = parameters.getParameter(offlineKeepSecondTakeParameterId);
     const auto normalized = keep ? 1.0f : 0.0f;
     if (!juce::approximatelyEqual(parameter->getValue(), normalized)) parameter->setValueNotifyingHost(normalized);
     if (offlineKeepSecondTake.exchange(keep, std::memory_order_acq_rel) == keep)
         return;
-    parameters.state.setProperty(offlineTakeNumberStateKey, getSelectedOfflineTakeNumber(), nullptr);
     if (isOfflineMode())
         forceOfflineRefresh();
-}
-
-juce::String PluginProcessor::getSelectedOfflineSourceId() const
-{
-    const juce::ScopedLock scopedLock(offlineSelectionLock);
-    return selectedOfflineSourceId;
 }
 
 int PluginProcessor::getSelectedOfflineTakeNumber() const noexcept
 {
     return isOfflineKeepSecondTake() ? 2 : 1;
-}
-
-void PluginProcessor::setSelectedOfflineSourceId(const juce::String& sourceId)
-{
-    {
-        const juce::ScopedLock scopedLock(offlineSelectionLock);
-        if (selectedOfflineSourceId == sourceId)
-            return;
-        selectedOfflineSourceId = sourceId;
-    }
-
-    if (sourceId.isEmpty())
-        parameters.state.removeProperty(offlineSourceStateKey, nullptr);
-    else
-        parameters.state.setProperty(offlineSourceStateKey, sourceId, nullptr);
 }
 
 void PluginProcessor::setSelectedOfflineTakeNumber(const int takeNumber)

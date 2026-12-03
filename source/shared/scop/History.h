@@ -26,7 +26,6 @@ public:
     void clearRecordedData();
     void resetColumnAccumulator();
     void accumulateBand(size_t bandIndex, const AnalysisChannelSamples& samples) noexcept;
-    void accumulateWideband(const AnalysisChannelSamples& samples) noexcept;
     void accumulateWidebandExtrema(const AnalysisChannelSamples& minimums,
                                    const AnalysisChannelSamples& maximums) noexcept;
     void appendColumn(size_t activeBandCount);

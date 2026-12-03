@@ -5,6 +5,21 @@
 
 namespace window_geometry
 {
+class MainWindowPin final
+{
+public:
+    MainWindowPin() = default;
+    ~MainWindowPin() { reset(); }
+    MainWindowPin(const MainWindowPin&) = delete;
+    MainWindowPin& operator=(const MainWindowPin&) = delete;
+
+    void update(juce::Component& editor, bool enabled);
+    void reset();
+
+private:
+    void* window = nullptr;
+};
+
 bool canResizeNativeWindow(juce::Component& component);
 juce::Rectangle<int> getBounds(juce::Component& component);
 void setPosition(juce::Component& component, juce::Point<int> position);

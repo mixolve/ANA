@@ -15,7 +15,6 @@ AnimationOverlay::AnimationOverlay(juce::AudioProcessorValueTreeState& parameter
     loadAnimationSettings(*settings, parametersIn);
     setOpaque(false);
     artwork.setAnimationSettings(settings);
-    artwork.setGpuRenderingEnabled(true);
     artwork.onSettingsRequested = [this] { if (onSettingsRequested) onSettingsRequested(); };
     artwork.addMouseListener(this, false);
     addAndMakeVisible(artwork);

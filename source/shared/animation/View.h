@@ -23,7 +23,6 @@ public:
     void resized() override;
     void mouseDown(const juce::MouseEvent&) override;
     void setActive(bool active);
-    AnimationArtwork& getArtwork() noexcept { return artwork; }
     std::function<void()> onClose, onSettingsRequested;
 private:
     std::shared_ptr<AnimationSettings> settings;

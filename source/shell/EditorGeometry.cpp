@@ -16,7 +16,7 @@ using ana::editor_detail::editorResizeHandleThickness;
 void PluginEditor::paintOverChildren(juce::Graphics& g)
 {
     NumericValueBox::paintRangeIndicators(g,*this);
-    if (!svgLayoutActive) controlHelp.paint(g, *this);
+    controlHelp.paint(g, *this);
     g.setColour(ana::ui::background);
     g.drawRect(getLocalBounds(),2);
 }
@@ -28,7 +28,7 @@ void PluginEditor::paint(juce::Graphics& graphics)
 
 void PluginEditor::resized()
 {
-    if (deferOfflineScopMinimum && !svgLayoutActive && !restoringEditorState
+    if (deferOfflineScopMinimum && !restoringEditorState
         && getHeight() != heightAtScopSwitch)
     {
         // This is the first actual change of HEIGHT after selecting Offline
@@ -42,7 +42,7 @@ void PluginEditor::resized()
             return;
         }
     }
-    if (!svgLayoutActive && !restoringEditorState
+    if (!restoringEditorState
         && displayedStateRevision == audioProcessor.getStateRevision()
         && getWidth() > 0 && getHeight() > 0)
     {
@@ -52,7 +52,7 @@ void PluginEditor::resized()
         editorSizeSavePending = true;
     }
 
-    const auto layoutBounds = svgLayoutActive ? svgLayoutBounds : getLocalBounds();
+    const auto layoutBounds = getLocalBounds();
     const auto area = layoutBounds.reduced(ana::ui::gap.pixels());
     const auto topRowY = area.getY();
     auto scopBounds = area;
@@ -65,8 +65,6 @@ void PluginEditor::resized()
         view->getProperties().set("topLeftOverlayWidth",updateWidth+ana::ui::gap.pixels());
         view->getProperties().set("topLeftOverlayBottom", topRowY + updateWidth - viewTop);
     }
-    for(auto* control:std::array<juce::Component*,3>{ &clearButton,&freezeButton,&fullSourceButton })
-    { control->setVisible(false); control->setBounds({}); }
     updateButton.setVisible(true);
     updateButton.setBounds(area.getX(), topRowY, updateWidth, updateWidth);
     scopDisplay.setBounds(scopBounds);
@@ -123,7 +121,7 @@ void PluginEditor::resized()
 
 int PluginEditor::requiredHeightForCurrentPage() const noexcept
 {
-    if (activePage != ana::AnalyzerPage::scop || audioProcessor.isCleanView())
+    if (activePage != ana::AnalyzerPage::scop)
         return minimumEditorHeight;
     const size_t bandCount = (audioProcessor.isScopFullSourceView()
         || audioProcessor.getScopSingleViewBand() >= 0)

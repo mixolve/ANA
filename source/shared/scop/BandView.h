@@ -3,7 +3,6 @@
 #include "shared/scop/ChannelData.h"
 #include "shared/scop/Display.h"
 #include "shared/scop/Layout.h"
-#include "shared/shell/PlotVisibility.h"
 #include "shared/shell/Controls.h"
 #include "shared/shell/AnalyzerViewUtilities.h"
 #include "shared/shell/Theme.h"
@@ -134,10 +133,9 @@ protected:
 
     virtual void refreshBandExtras(
         size_t bandIndex, juce::Rectangle<int> laneBounds, bool isVisibleBand,
-        bool zoomAvailable, bool showVerticalZoomSlider, int topControlsBottom)
+        bool showVerticalZoomSlider)
     {
-        juce::ignoreUnused(bandIndex, laneBounds, isVisibleBand, zoomAvailable,
-                           showVerticalZoomSlider, topControlsBottom);
+        juce::ignoreUnused(bandIndex, laneBounds, isVisibleBand, showVerticalZoomSlider);
     }
 
     ana::ScopChannelMode getDisplayedChannelMode(const size_t bandIndex) const noexcept
@@ -297,10 +295,7 @@ protected:
             const auto laneBounds = isVisibleBand
                 ? getBandBounds(bandIndex, activeBandCount).toNearestInt()
                 : juce::Rectangle<int>();
-            const auto zoomAvailable = isVisibleBand
-                && shouldShowZoomSliders(bandIndex, activeBandCount);
-            const auto showVerticalZoomSlider = zoomAvailable && verticalZoomAvailable
-                && isVerticalZoomSliderAllowed(bandIndex, activeBandCount);
+            const auto showVerticalZoomSlider = isVisibleBand && verticalZoomAvailable;
             const auto controlsY = laneBounds.getY() + ana::ui::gap.pixels();
             const auto normalizeButtonWidth = showTools
                 ? bandNormalizeButtons[bandIndex]->getPreferredWidth() : 0;
@@ -308,9 +303,7 @@ protected:
                 + (showVerticalReadout ? zoomValueWidth : 0)
                 + (showVerticalReadout && showVerticalZoomSlider ? ana::ui::gap.pixels() : 0)
                 + (showVerticalZoomSlider ? ana::scop::bandZoomSliderWidth : 0);
-            const int overlayWidth=laneBounds.getY()==0?ana::ui::analyzer_detail::topRightOverlayWidth(*this):0;
-            const int overlayReserve=overlayWidth>0?overlayWidth+(showVerticalZoomSlider?0:ana::scop::bandZoomSliderWidth+ana::ui::gap.pixels()):0;
-            const auto leftControlsWidth = std::max(0, getWidth() - preferredZoomControlsWidth-overlayReserve);
+            const auto leftControlsWidth = std::max(0, getWidth() - preferredZoomControlsWidth);
             const int leftReserve=ana::ui::analyzer_detail::topLeftOverlayWidth(*this);
             const int leftBottom=ana::ui::analyzer_detail::topLeftOverlayBottom(*this);
             auto controlX = controlsY<leftBottom?leftReserve:0;
@@ -364,8 +357,8 @@ protected:
             normalizeButton.setEnabled(isBandNormalizationEnabled(bandIndex));
             normalizeButton.setToggleState(normalized, juce::dontSendNotification);
 
-            refreshBandExtras(bandIndex, laneBounds, isVisibleBand, zoomAvailable,
-                              showVerticalZoomSlider, controlY + buttonHeight);
+            refreshBandExtras(bandIndex, laneBounds, isVisibleBand,
+                              showVerticalZoomSlider);
 
             if (isVisibleBand)
             {
@@ -375,12 +368,12 @@ protected:
                     : getWidth();
                 const auto zoomValueX = sliderX
                     - (showVerticalZoomSlider ? ana::ui::gap.pixels() : 0)
-                    - zoomValueWidth-overlayReserve;
+                    - zoomValueWidth;
                 if (showVerticalReadout)
                     zoomValueLabel.setBounds(zoomValueX, buttonY, zoomValueWidth, buttonHeight);
                 const auto normalizeButtonX = (showVerticalReadout
                     ? zoomValueX - ana::ui::gap.pixels()
-                    : sliderX - (showVerticalZoomSlider ? ana::ui::gap.pixels() : 0)-overlayReserve)
+                    : sliderX - (showVerticalZoomSlider ? ana::ui::gap.pixels() : 0))
                     - normalizeButtonWidth;
                 if (showTools)
                     normalizeButton.setBounds(
@@ -395,8 +388,6 @@ protected:
                 }
             }
         }
-        if (processor.isCleanView())
-            ana::ui::hidePlotControls(*this);
     }
 
     // The same pre-zoom envelope measurement is used by both modes. In LR/MS
@@ -580,35 +571,6 @@ protected:
             getWidth(), getHeight(), minimumBandHeight(), bandHeightWeights,
             fullSourceView ? 0 : singleViewBand
         }.findSeparator(y, activeBandCount);
-    }
-
-    bool shouldShowZoomSliders(
-        const size_t bandIndex, const size_t activeBandCount) const noexcept
-    {
-        if (processor.isCleanView())
-            return false;
-        juce::ignoreUnused(bandIndex, activeBandCount);
-        return true;
-    }
-
-    // Vertical zoom is controlled by its Settings switch, not by window
-    // height. The editor minimum height reserves space for all SCOP controls.
-    bool isVerticalZoomSliderAllowed(
-        const size_t bandIndex, const size_t activeBandCount) const noexcept
-    {
-        return shouldShowZoomSliders(bandIndex, activeBandCount);
-    }
-
-    bool hasVisibleZoomSliders() const noexcept
-    {
-        const auto activeBandCount = processor.getCrossoverCount() + 1;
-        if (! processor.areScopVerticalZoomControlsVisible())
-            return false;
-        for (size_t bandIndex = 0; bandIndex < activeBandCount; ++bandIndex)
-            if (isVerticalZoomSliderAllowed(bandIndex, activeBandCount))
-                return true;
-
-        return false;
     }
 
     size_t getWaveformColumnCount() const noexcept

@@ -92,9 +92,7 @@ LvlsMetricsLayout makeLvlsMetricsLayout(juce::Rectangle<int> bounds,juce::Rectan
 juce::Rectangle<int> reserveHeaderButtons(const juce::Component& view,juce::Rectangle<int> header)
 {
     const int left=header.getY()<ana::ui::analyzer_detail::topLeftOverlayBottom(view)?ana::ui::analyzer_detail::topLeftOverlayWidth(view):0;
-    const int rightReserve=header.getY()<ana::ui::controlHeight?ana::ui::analyzer_detail::topRightOverlayWidth(view):0;
-    const int right=view.getWidth()-(rightReserve>0?rightReserve+ana::scop::bandZoomSliderWidth+ana::ui::gap.pixels():0);
-    return header.getIntersection(juce::Rectangle<int>(left,header.getY(),std::max(0,right-left),header.getHeight()));
+    return header.getIntersection({left, header.getY(), std::max(0, view.getWidth() - left), header.getHeight()});
 }
 
 // Signed level differences in dB. The floor (-120 dB) represents silence,
@@ -127,7 +125,6 @@ LvlsView::LvlsView(PluginProcessor& processorRef)
     : processor(processorRef)
 {
     setName("lvls-display");
-    partWeights = processor.getLvlsSectionWeights();
     refreshPersistentViewState();
     peakModeButton.onClick = [this]
     {
@@ -166,8 +163,8 @@ void LvlsView::paint(juce::Graphics& graphics)
 {
     graphics.fillAll(ana::ui::windowBackground);
 
-    const auto minimumLvlsColumnWidth = std::max(getLvlsWidth() + 2, lvlsReadoutWidth());
-    const auto minimumLoudnessColumnWidth = std::max(getLvlsWidth(true) + 2, lvlsReadoutWidth());
+    const auto minimumLvlsColumnWidth = std::max(ana::lvls::meterWidth + 2, lvlsReadoutWidth());
+    const auto minimumLoudnessColumnWidth = std::max(ana::lvls::meterWidth + 2, lvlsReadoutWidth());
     const auto parts = getPartBounds();
     const auto visibleParts = getVisibleParts();
     auto peakRmsBounds = parts[0];
@@ -462,14 +459,6 @@ void LvlsView::resized()
     repaint();
 }
 
-void LvlsView::refreshPartLayout()
-{
-    partWeights=processor.getLvlsSectionWeights();
-    draggedPartSeparator=draggedLeftPart=draggedRightPart=hoveredPartSeparator=-1;
-    setMouseCursor(juce::MouseCursor::NormalCursor);
-    resized();
-}
-
 void LvlsView::layoutPeakModeButtons()
 {
     const auto showPeakControls = getVisibleParts()[0];
@@ -480,7 +469,7 @@ void LvlsView::layoutPeakModeButtons()
         return;
 
     const auto partBounds = getPartBounds()[0];
-    const auto minimumLvlsColumnWidth = std::max(getLvlsWidth() + 2, lvlsReadoutWidth());
+    const auto minimumLvlsColumnWidth = std::max(ana::lvls::meterWidth + 2, lvlsReadoutWidth());
     const auto scaleSideWidth = lvlsScaleLabelWidth() + ana::ui::gap.pixels();
     const auto scalesVisible = partBounds.getWidth()
         >= minimumLvlsColumnWidth * 2 + ana::ui::gap.pixels() + scaleSideWidth * 2;
@@ -490,12 +479,6 @@ void LvlsView::layoutPeakModeButtons()
     headerBounds = headerBounds.removeFromTop(ana::ui::controlHeight);
     const int leftReserve=ana::ui::analyzer_detail::topLeftOverlayWidth(*this);
     if(headerBounds.getX()<leftReserve) headerBounds.removeFromLeft(leftReserve-headerBounds.getX());
-    const int rightReserve=ana::ui::analyzer_detail::topRightOverlayWidth(*this);
-    if(rightReserve>0 && partBounds.getRight()==getWidth())
-    {
-        const int right=getWidth()-rightReserve-ana::scop::bandZoomSliderWidth-ana::ui::gap.pixels();
-        if(headerBounds.getRight()>right) headerBounds.removeFromRight(headerBounds.getRight()-right);
-    }
     const auto availableButtonWidth = std::max(0,
         headerBounds.getWidth() - ana::ui::gap.pixels() * 2);
     const auto preferredWidth = peakModeButton.getPreferredWidth()
@@ -517,16 +500,6 @@ void LvlsView::layoutPeakModeButtons()
     peakChannelModeButton.setBounds(buttonRow.remaining());
 }
 
-int LvlsView::getLvlsWidth(const bool loudness) const noexcept
-{
-    const auto* parameter = processor.getRawParameterValue(
-        loudness ? PluginProcessor::lvlsLoudnessWidthParameterId : PluginProcessor::lvlsPeakRmsWidthParameterId);
-    return juce::jlimit(ana::lvls::minimumMeterWidth, ana::lvls::maximumMeterWidth,
-                        juce::roundToInt(parameter != nullptr
-                            ? parameter->load(std::memory_order_relaxed)
-                            : static_cast<float>(ana::lvls::defaultMeterWidth)));
-}
-
 std::array<bool, 3> LvlsView::getVisibleParts() const noexcept
 {
     const auto enabled = [this] (const char* parameterId)
@@ -543,10 +516,10 @@ std::array<bool, 3> LvlsView::getVisibleParts() const noexcept
 
 std::array<int, 3> LvlsView::getMinimumPartWidths() const noexcept
 {
-    const auto lvlsColumnWidth = std::max(getLvlsWidth() + 2, lvlsReadoutWidth());
+    const auto lvlsColumnWidth = std::max(ana::lvls::meterWidth + 2, lvlsReadoutWidth());
     return {
         lvlsColumnWidth * 2 + ana::ui::gap.pixels(),
-        std::max(getLvlsWidth(true) + 2, lvlsReadoutWidth()) * 3 + ana::ui::gap.pixels() * 2,
+        std::max(ana::lvls::meterWidth + 2, lvlsReadoutWidth()) * 3 + ana::ui::gap.pixels() * 2,
         metricsMinimumWidth()
     };
 }
@@ -564,20 +537,14 @@ std::array<juce::Rectangle<int>, 3> LvlsView::getPartBounds() const noexcept
         - ana::ui::gap.pixels() * (visibleCount - 1));
     const auto minimumWidths = getMinimumPartWidths();
     auto minimumTotal = 0;
-    auto totalWeight = 0.0f;
     for (size_t index = 0; index < visible.size(); ++index)
         if (visible[index])
-        {
             minimumTotal += minimumWidths[index];
-            totalWeight += partWeights[index];
-        }
     std::array<int, 3> widths {};
 
     if (usableWidth < minimumTotal)
     {
-        // Do not shrink OTHERS below its two-column minimum.  When the user
-        // makes the meters wider than the editor can fit, compress the meter
-        // sections instead; OTHERS must never reflow into six rows.
+        // Keep the two-column OTHERS layout and compress the meters first.
         const auto pinnedOthers = visible[2] ? std::min(usableWidth, minimumWidths[2]) : 0;
         widths[2] = pinnedOthers;
         const auto meterSpace = std::max(0, usableWidth - pinnedOthers);
@@ -596,7 +563,7 @@ std::array<juce::Rectangle<int>, 3> LvlsView::getPartBounds() const noexcept
     {
         std::array<bool, 3> fixed {};
         auto remainingWidth = usableWidth;
-        auto remainingWeight = std::max(0.001f, totalWeight);
+        auto remainingParts = visibleCount;
 
         for (size_t pass = 0; pass < widths.size(); ++pass)
         {
@@ -606,14 +573,12 @@ std::array<juce::Rectangle<int>, 3> LvlsView::getPartBounds() const noexcept
                 if (! visible[index] || fixed[index])
                     continue;
 
-                const auto weightedWidth = static_cast<float>(remainingWidth)
-                    * partWeights[index] / remainingWeight;
-                if (weightedWidth >= static_cast<float>(minimumWidths[index]))
+                if (remainingWidth >= remainingParts * minimumWidths[index])
                     continue;
 
                 widths[index] = minimumWidths[index];
                 remainingWidth -= widths[index];
-                remainingWeight -= partWeights[index];
+                --remainingParts;
                 fixed[index] = true;
                 fixedOne = true;
             }
@@ -636,10 +601,9 @@ std::array<juce::Rectangle<int>, 3> LvlsView::getPartBounds() const noexcept
                 widths[index] = remainingWidth;
             else
             {
-                widths[index] = juce::roundToInt(static_cast<float>(remainingWidth)
-                    * partWeights[index] / remainingWeight);
+                widths[index] = juce::roundToInt(static_cast<double>(remainingWidth) / remainingParts);
                 remainingWidth -= widths[index];
-                remainingWeight -= partWeights[index];
+                --remainingParts;
             }
         }
     }
@@ -657,161 +621,26 @@ std::array<juce::Rectangle<int>, 3> LvlsView::getPartBounds() const noexcept
     return bounds;
 }
 
-int LvlsView::findPartSeparator(const int x) const noexcept
-{
-    if (processor.areLvlsPartsCentered())
-        return -1;
-
-    const auto parts = getPartBounds();
-    const auto visible = getVisibleParts();
-    auto previous = -1;
-    for (size_t index = 0; index < visible.size(); ++index)
-    {
-        if (! visible[index])
-            continue;
-        if (previous < 0)
-        {
-            previous = static_cast<int>(index);
-            continue;
-        }
-        const auto separatorX = (parts[static_cast<size_t>(previous)].getRight()
-                                 + parts[index].getX()) / 2;
-        if (std::abs(x - separatorX) <= ana::ui::gap.pixels())
-            return previous;
-        previous = static_cast<int>(index);
-    }
-
-    return -1;
-}
-
-void LvlsView::mouseMove(const juce::MouseEvent& event)
-{
-    const auto nextHoveredSeparator = findPartSeparator(event.x);
-    if (hoveredPartSeparator == nextHoveredSeparator)
-        return;
-
-    hoveredPartSeparator = nextHoveredSeparator;
-    setMouseCursor(hoveredPartSeparator >= 0
-        ? juce::MouseCursor::LeftRightResizeCursor
-        : juce::MouseCursor::NormalCursor);
-    repaint();
-}
-
-void LvlsView::mouseExit(const juce::MouseEvent&)
-{
-    if (draggedPartSeparator >= 0)
-        return;
-
-    hoveredPartSeparator = -1;
-    setMouseCursor(juce::MouseCursor::NormalCursor);
-    repaint();
-}
-
 void LvlsView::mouseDown(const juce::MouseEvent& event)
 {
-    if (event.originalComponent != this)
+    if (event.originalComponent != this || processor.isOfflineMode()
+        || processor.getLvlsProcessor().isFrozen())
+        return;
+
+    const auto* resetClick = processor.getRawParameterValue(PluginProcessor::lvlsResetClickParameterId);
+    if (resetClick == nullptr || resetClick->load(std::memory_order_relaxed) < 0.5f)
         return;
 
     const auto parts = getPartBounds();
-    draggedPartSeparator = findPartSeparator(event.x);
-    if (draggedPartSeparator < 0)
-    {
-        if (! processor.isOfflineMode())
-        {
-        const auto section = parts[0].contains(event.getPosition()) ? 0
-            : parts[1].contains(event.getPosition()) ? 1
-            : parts[2].contains(event.getPosition()) ? 2 : -1;
-        if (section >= 0 && ! processor.getLvlsProcessor().isFrozen())
-            if (const auto* resetClick=processor.getRawParameterValue(PluginProcessor::lvlsResetClickParameterId);
-                resetClick!=nullptr && resetClick->load(std::memory_order_relaxed)>=0.5f)
-                processor.clearLvlsProcessor();
-        }
-
-        return;
-    }
-
-    draggedLeftPart = draggedPartSeparator;
-    draggedRightPart = -1;
-    const auto visible = getVisibleParts();
-    for (auto part = draggedLeftPart + 1; part < static_cast<int>(visible.size()); ++part)
-        if (visible[static_cast<size_t>(part)])
-        {
-            draggedRightPart = part;
-            break;
-        }
-    if (draggedRightPart < 0)
-    {
-        draggedPartSeparator = -1;
-        return;
-    }
-
-    dragStartX = event.x;
-    for (size_t part = 0; part < dragStartWidths.size(); ++part)
-        dragStartWidths[part] = parts[part].getWidth();
-    setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
-}
-
-void LvlsView::mouseDrag(const juce::MouseEvent& event)
-{
-    if (processor.areLvlsPartsCentered()) { refreshPartLayout(); return; }
-    if (draggedPartSeparator < 0)
-        return;
-
-    const auto minimumPartWidths = getMinimumPartWidths();
-    auto widths = dragStartWidths;
-    const auto left = static_cast<size_t>(draggedLeftPart);
-    const auto right = static_cast<size_t>(draggedRightPart);
-    const auto pairWidth = dragStartWidths[left] + dragStartWidths[right];
-    if (pairWidth < minimumPartWidths[left] + minimumPartWidths[right])
-        return;
-    const auto minimumLeft = std::min(minimumPartWidths[left], pairWidth);
-    const auto maximumLeft = std::max(minimumLeft, pairWidth - minimumPartWidths[right]);
-    widths[left] = juce::jlimit(minimumLeft, maximumLeft,
-                                dragStartWidths[left] + event.x - dragStartX);
-    widths[right] = pairWidth - widths[left];
-
-    const auto visibleParts = getVisibleParts();
-    for (size_t index = 0; index < partWeights.size(); ++index)
-        if (visibleParts[index])
-            partWeights[index] = static_cast<float>(widths[index]);
-    resized();
-}
-
-void LvlsView::mouseUp(const juce::MouseEvent&)
-{
-    if (draggedPartSeparator >= 0)
-        processor.setLvlsSectionWeights(partWeights);
-
-    draggedLeftPart = -1;
-    draggedRightPart = -1;
-    draggedPartSeparator = -1;
-    setMouseCursor(hoveredPartSeparator >= 0
-        ? juce::MouseCursor::LeftRightResizeCursor
-        : juce::MouseCursor::NormalCursor);
-    repaint();
+    if (std::any_of(parts.begin(), parts.end(),
+        [&event](const auto& part) { return part.contains(event.getPosition()); }))
+        processor.clearLvlsProcessor();
 }
 
 void LvlsView::timerCallback()
 {
     if (!isShowing()) return;
     refreshPersistentViewState();
-    if (draggedPartSeparator < 0)
-    {
-        const auto storedWeights = processor.getLvlsSectionWeights();
-        const auto localTotal = std::max(0.001f,
-            partWeights[0] + partWeights[1] + partWeights[2]);
-        auto weightsChanged = false;
-        for (size_t index = 0; index < partWeights.size(); ++index)
-            weightsChanged = weightsChanged
-                || std::abs(partWeights[index] / localTotal - storedWeights[index]) > 1.0e-4f;
-
-        if (weightsChanged)
-        {
-            partWeights = storedWeights;
-            resized();
-        }
-    }
-
     auto* displayedLvls = &processor.getLvlsProcessor();
     auto* displayedLoudness = &processor.getLvlsLoudnessProcessor();
     auto* displayedMetrics = &processor.getLvlsMetricsProcessor();

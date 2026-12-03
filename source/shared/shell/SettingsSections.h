@@ -24,8 +24,6 @@ struct ScopSettingsSection
     ParameterControl timeControl;
     ParameterControl timeNoteControl;
     ControlButton timeBaseButton { "N" };
-    ControlButton addCrossoverButton { "ADD" };
-    ControlButton removeCrossoverButton { "DEL" };
     ControlButton equalHeightButton { "EQUAL-HEIGHT" };
     ControlButton horizontalZoomButton { "ZOOM-HORIZ" };
     ControlButton verticalZoomButton { "ZOOM-VERT" };

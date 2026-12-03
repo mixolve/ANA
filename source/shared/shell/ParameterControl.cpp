@@ -189,7 +189,6 @@ void ParameterControl::resized()
     {
         const auto availableWidth = std::max(0, row.getWidth() - ana::ui::gap.pixels());
         titleBounds = row.removeFromLeft(availableWidth / 2);
-        titleBounds.setWidth(std::max(0, titleBounds.getWidth() - titleTrailingInset));
         ana::ui::gap.removeFromLeft(row);
         valueBounds = row;
     }

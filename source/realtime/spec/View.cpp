@@ -2,7 +2,6 @@
 #include "SplitView.h"
 #include "shared/spec/Display.h"
 #include "shared/spec/NoteNames.h"
-#include "shared/shell/PlotVisibility.h"
 #include "shared/spec/Settings.h"
 #include "shared/spec/AveragingAndSmoothing.h"
 #include "shared/shell/AnalyzerViewUtilities.h"
@@ -60,30 +59,6 @@ RealtimeSpecView::RealtimeSpecView(PluginProcessor& processorRef,
 
     viewMode = processor.isSpecMapView() ? ViewMode::map : ViewMode::frequency;
     processor.getSpecProcessor().setRealtimeMapMode(viewMode == ViewMode::map);
-
-    for (size_t index = 0; index < monitorButtons.size(); ++index)
-    {
-        auto button = std::make_unique<ControlButton>(
-            juce::String::fromUTF8(ana::spec::monitorModeLabels[index]));
-        button->onClick = [this, index]
-        {
-            processor.setSpecMonitorMode(static_cast<int>(index));
-        };
-        addAndMakeVisible(*button);
-        monitorButtons[index] = std::move(button);
-    }
-    splitButton.setTooltip("SPLIT");
-    splitButton.setClickingTogglesState(true);
-    splitButton.onClick = [this]
-    {
-        if (viewMode != ViewMode::frequency)
-            return;
-
-        if (auto* parameter = processor.getActiveParameter(
-                PluginProcessor::specSplitViewParameterId))
-            parameter->setValueNotifyingHost(splitButton.getToggleState() ? 1.0f : 0.0f);
-    };
-    addAndMakeVisible(splitButton);
 
     for (auto* control : std::array<ParameterControl*, 4> {
              &frequencyLowControl, &frequencyHighControl, &rangeLowControl, &rangeHighControl })
@@ -215,7 +190,7 @@ void RealtimeSpecView::paint(juce::Graphics& graphics)
             || cursorVertical->load(std::memory_order_relaxed) >= 0.5f;
         const auto* cursorNotes = processor.getRawParameterValue(PluginProcessor::specCursorNotesParameterId);
         const auto showNotes = cursorNotes == nullptr || cursorNotes->load(std::memory_order_relaxed) >= 0.5f;
-        if (! processor.isCleanView() && cursorInside && (showHorizontalCursor || showVerticalCursor || showNotes))
+        if (cursorInside && (showHorizontalCursor || showVerticalCursor || showNotes))
         {
             const auto cursorPane = splitPaneForCursor(plotBounds, cursorPosition.y, useSplitView);
             graphics.setColour(ana::ui::white.withAlpha(0.65f));
@@ -314,7 +289,7 @@ void RealtimeSpecView::paint(juce::Graphics& graphics)
         || cursorVertical->load(std::memory_order_relaxed) >= 0.5f;
     const auto showCursorNotes = cursorNotes == nullptr
         || cursorNotes->load(std::memory_order_relaxed) >= 0.5f;
-    if (! processor.isCleanView() && cursorInside && (showHorizontalCursor || showVerticalCursor || showCursorNotes))
+    if (cursorInside && (showHorizontalCursor || showVerticalCursor || showCursorNotes))
     {
         const auto cursorPane = splitPaneForCursor(plotBounds, cursorPosition.y, useSplitView);
         graphics.setColour(ana::ui::white);
@@ -340,7 +315,6 @@ void RealtimeSpecView::resized()
     const auto showCursorNotes = readVisibility(PluginProcessor::specCursorNotesParameterId);
     const auto showCursorVertical = (freqMode || mapMode)
         && readVisibility(PluginProcessor::specCursorVerticalReadoutParameterId);
-    const bool showMonitor = false;
     const auto showHorizontalZoom = freqMode
         && readVisibility(PluginProcessor::specHorizontalZoomParameterId);
     const auto showVerticalZoom = (freqMode || mapMode)
@@ -358,44 +332,9 @@ void RealtimeSpecView::resized()
     auto topArea = juce::Rectangle<int>(plotBounds.getX(), plotBounds.getY(),
                                         plotBounds.getWidth(), ana::ui::controlHeight);
     topArea.removeFromLeft(ana::ui::analyzer_detail::topLeftOverlayWidth(*this));
-    const int overlayWidth=ana::ui::analyzer_detail::topRightOverlayWidth(*this);
-    if(overlayWidth>0) topArea.removeFromRight(overlayWidth+(showVerticalZoom?0:bandRangeSliderHeight+ana::ui::gap.pixels()));
     auto topReadouts = topArea.removeFromRight(rangeReadoutWidth);
     if (rangeReadoutWidth > 0)
         ana::ui::gap.removeFromRight(topArea);
-
-    ana::ui::FixedGapRow topControls(topArea);
-    int monitorWidth = 0;
-    for (const auto& button : monitorButtons)
-        monitorWidth += button->getPreferredWidth() + (monitorWidth > 0 ? ana::ui::gap.pixels() : 0);
-    if (freqMode)
-        monitorWidth += splitButton.getPreferredWidth() + ana::ui::gap.pixels();
-    const auto monitorBounds = monitorWidth <= topControls.remaining().getWidth()
-        ? topControls.remaining()
-        : juce::Rectangle<int>(plotBounds.getX(),
-                               plotBounds.getY() + ana::ui::controlHeight + ana::ui::gap.pixels(),
-                               plotBounds.getWidth(), ana::ui::controlHeight);
-    auto monitorX = monitorBounds.getX();
-    auto monitorY = monitorBounds.getY();
-    const auto placeMonitorControl = [&] (juce::Component& component, const int width)
-    {
-        if (monitorX + width > monitorBounds.getRight())
-        {
-            monitorX = plotBounds.getX();
-            monitorY += ana::ui::controlHeight + ana::ui::gap.pixels();
-        }
-        component.setBounds(monitorX, monitorY, width, ana::ui::controlHeight);
-        monitorX += width + ana::ui::gap.pixels();
-    };
-    for (auto& button : monitorButtons)
-    {
-        button->setBounds({});
-        if (showMonitor)
-            placeMonitorControl(*button, button->getPreferredWidth());
-    }
-    splitButton.setBounds({});
-    if (showMonitor && freqMode)
-        placeMonitorControl(splitButton, splitButton.getPreferredWidth());
 
     if (rangeReadoutWidth > 0)
     {
@@ -477,9 +416,6 @@ void RealtimeSpecView::resized()
     }
 
     syncRangeSliders();
-    refreshControls();
-    if (processor.isCleanView())
-        ana::ui::hidePlotControls(*this);
 }
 
 void RealtimeSpecView::mouseDown(const juce::MouseEvent& event)
@@ -499,12 +435,12 @@ void RealtimeSpecView::mouseMove(const juce::MouseEvent& event)
 {
     ana::ui::analyzer_detail::handleCursorHover(
         *this, cursorInside, cursorPosition, getPlotBounds(), event.position,
-        processor.isCleanView(), [this] { updateCursorReadouts(); });
+        [this] { updateCursorReadouts(); });
 }
 
 void RealtimeSpecView::updateCursorReadouts()
 {
-    if (processor.isCleanView() || getPlotBounds().isEmpty())
+    if (getPlotBounds().isEmpty())
     {
         clearCursorReadouts(cursorReadoutLabel, cursorNoteReadoutLabel, cursorVerticalReadoutLabel);
         return;
@@ -596,7 +532,6 @@ void RealtimeSpecView::timerCallback()
         setViewMode(restoredViewMode);
 
     syncRangeSliders();
-    refreshControls();
 
     const auto currentClearRevision = processor.getSpecProcessor().getClearRevision();
     if (displayedClearRevision != currentClearRevision)
@@ -680,7 +615,6 @@ void RealtimeSpecView::refreshControls()
 {
     const auto freqMode = viewMode == ViewMode::frequency;
     const auto mapMode = viewMode == ViewMode::map;
-    const bool showMonitor = false;
     const auto showHorizontalZoom = readParameterValue(processor, PluginProcessor::specHorizontalZoomParameterId, 1.0f) >= 0.5f;
     const auto showVerticalZoom = readParameterValue(processor, PluginProcessor::specVerticalZoomParameterId, 1.0f) >= 0.5f;
     const auto showHorizontalReadouts = readParameterValue(processor, PluginProcessor::specHorizontalReadoutsParameterId, 1.0f) >= 0.5f;
@@ -688,19 +622,6 @@ void RealtimeSpecView::refreshControls()
     const auto showCursorHorizontal = readParameterValue(processor, PluginProcessor::specCursorReadoutParameterId, 1.0f) >= 0.5f;
     const auto showCursorNotes = readParameterValue(processor, PluginProcessor::specCursorNotesParameterId, 1.0f) >= 0.5f;
     const auto showCursorVertical = readParameterValue(processor, PluginProcessor::specCursorVerticalReadoutParameterId, 1.0f) >= 0.5f;
-    const auto monitorMode = readSpecMonitorMode(processor);
-    const auto modeIndex = ana::spec::monitorModeIndex(monitorMode);
-    const auto splitAvailable = ana::spec::supportsSplitView(monitorMode);
-    for (size_t index = 0; index < monitorButtons.size(); ++index)
-    {
-        monitorButtons[index]->setVisible(showMonitor);
-        monitorButtons[index]->setToggleState(static_cast<int>(index) == modeIndex, juce::dontSendNotification);
-    }
-    splitButton.setVisible(showMonitor && freqMode);
-    splitButton.setEnabled(splitAvailable);
-    splitButton.setToggleState(splitAvailable
-                                   && readParameterValue(processor, PluginProcessor::specSplitViewParameterId, 0.0f) >= 0.5f,
-                               juce::dontSendNotification);
     frequencyRangeSlider.setVisible(showHorizontalZoom && freqMode);
     verticalRangeSlider.setVisible(showVerticalZoom && (freqMode || mapMode));
 
@@ -713,8 +634,6 @@ void RealtimeSpecView::refreshControls()
     cursorReadoutLabel.setVisible((freqMode || mapMode) && showCursorHorizontal);
     cursorNoteReadoutLabel.setVisible(showCursorNotes);
     cursorVerticalReadoutLabel.setVisible((freqMode || mapMode) && showCursorVertical);
-    if (processor.isCleanView())
-        ana::ui::hidePlotControls(*this);
 }
 
 void RealtimeSpecView::setViewMode(const ViewMode nextViewMode)
@@ -745,73 +664,12 @@ void RealtimeSpecView::scheduleMapImageRebuild() noexcept
 
 void RealtimeSpecView::syncRangeSliders()
 {
-    const auto frequencyRange = readSpecFrequencyRange(processor);
-    const auto lowFrequency = frequencyRange.low;
-    const auto highFrequency = frequencyRange.high;
-    const auto frequencyScale = readSpecFrequencyScale(processor);
-    const auto displayRange = readSpecDisplayRange(processor);
-    const auto lowRange = displayRange.low;
-    const auto highRange = displayRange.high;
-    const auto* horizontalReadouts = processor.getRawParameterValue(
-        PluginProcessor::specHorizontalReadoutsParameterId);
-    const auto* verticalReadouts = processor.getRawParameterValue(
-        PluginProcessor::specVerticalReadoutsParameterId);
-    const auto* cursorReadout = processor.getRawParameterValue(
-        PluginProcessor::specCursorReadoutParameterId);
-    const auto* cursorVerticalReadout = processor.getRawParameterValue(
-        PluginProcessor::specCursorVerticalReadoutParameterId);
-    const auto* cursorNotes = processor.getRawParameterValue(
-        PluginProcessor::specCursorNotesParameterId);
-    const auto freqMode = viewMode == ViewMode::frequency;
-    const auto mapMode = viewMode == ViewMode::map;
-    const auto showHorizontalReadouts = horizontalReadouts == nullptr
-        || horizontalReadouts->load(std::memory_order_relaxed) >= 0.5f;
-    const auto showVerticalReadouts = verticalReadouts == nullptr
-        || verticalReadouts->load(std::memory_order_relaxed) >= 0.5f;
-    const auto shouldShowHorizontalCursor = (freqMode || mapMode)
-        && (cursorReadout == nullptr || cursorReadout->load(std::memory_order_relaxed) >= 0.5f);
-    const auto shouldShowVerticalCursor = (freqMode || mapMode)
-        && (cursorVerticalReadout == nullptr || cursorVerticalReadout->load(std::memory_order_relaxed) >= 0.5f);
-
-    frequencyLowControl.setVisible((freqMode && showHorizontalReadouts)
-        || (mapMode && showVerticalReadouts));
-    frequencyHighControl.setVisible((freqMode && showHorizontalReadouts)
-        || (mapMode && showVerticalReadouts));
-    rangeLowControl.setVisible(freqMode && showVerticalReadouts);
-    rangeHighControl.setVisible(freqMode && showVerticalReadouts);
-    cursorReadoutLabel.setVisible(shouldShowHorizontalCursor);
-    cursorNoteReadoutLabel.setVisible((cursorNotes == nullptr || cursorNotes->load(std::memory_order_relaxed) >= 0.5f));
-    cursorVerticalReadoutLabel.setVisible(shouldShowVerticalCursor);
+    refreshControls();
+    {
+        const juce::ScopedValueSetter<bool> guard(synchronisingRanges, true);
+        syncZoomRanges(processor, viewMode == ViewMode::map, frequencyRangeSlider, verticalRangeSlider);
+    }
     updateCursorReadouts();
-
-    const juce::ScopedValueSetter<bool> guard(synchronisingRanges, true);
-    frequencyRangeSlider.setRange(
-        ana::frequency_scale::normalisedForFrequency(
-            frequencyScale, ana::frequency_scale::minimumHz,
-            ana::frequency_scale::maximumHz, lowFrequency),
-        ana::frequency_scale::normalisedForFrequency(
-            frequencyScale, ana::frequency_scale::minimumHz,
-            ana::frequency_scale::maximumHz, highFrequency));
-    if (mapMode)
-    {
-        const auto lower = ana::frequency_scale::normalisedForFrequency(
-            frequencyScale,
-            ana::frequency_scale::minimumHz,
-            ana::frequency_scale::maximumHz, lowFrequency);
-        const auto upper = ana::frequency_scale::normalisedForFrequency(
-            frequencyScale,
-            ana::frequency_scale::minimumHz,
-            ana::frequency_scale::maximumHz, highFrequency);
-        verticalRangeSlider.setRange(1.0f - upper, 1.0f - lower);
-    }
-    else
-    {
-        constexpr auto magnitudeSpan = ana::spec::maximumDisplayDecibels - ana::spec::minimumDisplayDecibels;
-        verticalRangeSlider.setRange((ana::spec::maximumDisplayDecibels - std::max(lowRange, highRange)) / magnitudeSpan,
-                                      (ana::spec::maximumDisplayDecibels - std::min(lowRange, highRange)) / magnitudeSpan);
-    }
-    if (processor.isCleanView())
-        ana::ui::hidePlotControls(*this);
 }
 
 void RealtimeSpecView::updateFrequencyRangeFromSlider()

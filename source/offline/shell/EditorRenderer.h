@@ -45,7 +45,13 @@ private:
         const juce::ARAAudioSource* source;
         juce::int64 startSample, endSample;
         double playbackStart, playbackDuration, sampleRate;
-        bool operator==(const ClipRange&) const = default;
+        bool operator==(const ClipRange& other) const noexcept
+        {
+            return source == other.source && startSample == other.startSample && endSample == other.endSample
+                && juce::exactlyEqual(playbackStart, other.playbackStart)
+                && juce::exactlyEqual(playbackDuration, other.playbackDuration)
+                && juce::exactlyEqual(sampleRate, other.sampleRate);
+        }
     };
 
     void doNotifySelection(const ARA::PlugIn::ViewSelection*) noexcept override;

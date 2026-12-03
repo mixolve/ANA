@@ -27,6 +27,8 @@ public:
         input.setFont(makeFont().withHeight(18.0f));
         input.setJustification(juce::Justification::centred);
         input.setBorder(juce::BorderSize<int>(0));
+        input.setComponentID("settings-search-input");
+        input.setWantsKeyboardFocus(false);
         input.setMouseClickGrabsKeyboardFocus(false);
         input.setIndents(0, 0);
         input.setColour(juce::TextEditor::backgroundColourId, white);
@@ -82,6 +84,7 @@ public:
         resultsCanvas.setHovered(-1);
         if (listenerRoot != nullptr) listenerRoot->removeMouseListener(&outsideClick);
         listenerRoot = nullptr;
+        input.setWantsKeyboardFocus(false);
         if (input.hasKeyboardFocus(false)) input.giveAwayKeyboardFocus();
         input.repaint();
         if (wasEditing && onEditingChanged) onEditingChanged(false);
@@ -176,6 +179,7 @@ private:
     {
         if (editing) return;
         editing = true;
+        input.setWantsKeyboardFocus(true);
         listenerRoot = getTopLevelComponent();
         if (listenerRoot != nullptr) listenerRoot->addMouseListener(&outsideClick, true);
         ++editSession;
@@ -273,7 +277,7 @@ private:
         void focusGained(FocusChangeType cause) override
         {
             CopyPasteTextEditor::focusGained(cause);
-            owner.beginEdit();
+            if (!owner.editing) return;
             setColour(juce::TextEditor::highlightColourId, square::panelBackground);
             selectAll();
         }

@@ -1,20 +1,17 @@
 #pragma once
 
 #include "shared/spec/View.h"
-#include "shared/shell/SvgExport.h"
-#include "shared/shell/ViewportOverflow.h"
 #include "shared/corr/View.h"
 #include "shared/shell/Controls.h"
 #include "shared/shell/ControlHelp.h"
 #include "shared/shell/ParameterControl.h"
-#include "shared/shell/AboutPopup.h"
 #include "shared/lvls/View.h"
 #include "shared/scop/View.h"
-#include "offline/shell/TrackLocationLabel.h"
 #include "shared/shell/SettingsPanel.h"
 #include "shared/animation/View.h"
 #include "shared/shell/AnalyzerPage.h"
 #include "shared/shell/WindowDragHandle.h"
+#include "shared/shell/WindowGeometry.h"
 
 #include <JuceHeader.h>
 
@@ -31,7 +28,6 @@ class SnapshotsWindowContent;
 
 class PluginEditor final : public juce::AudioProcessorEditor
                                     , public juce::AudioProcessorEditorARAExtension
-                                    , public ana::svg_export::Layout
                                     , private juce::Timer
 {
 public:
@@ -42,14 +38,6 @@ public:
     void paintOverChildren(juce::Graphics& graphics) override;
     void resized() override;
     bool keyPressed(const juce::KeyPress& key) override;
-    int getSvgExportCanvasHeight() const override
-    { return getHeight() + gui_export_layout::viewportOverflow(*this); }
-    void prepareSvgExportLayout(int height) override
-    { svgLayoutBounds = getLocalBounds().withHeight(height); svgLayoutActive = true; resized(); }
-    void finishSvgExportLayout() override
-    { svgLayoutBounds = getLocalBounds(); resized(); svgLayoutActive = false; }
-
-
 private:
     bool squareResizeMode = false;
     void toggleSquareResizeMode();
@@ -63,9 +51,6 @@ private:
     // SCOP minimum only after the host/user actually changes the height.
     bool deferOfflineScopMinimum = false;
     int heightAtScopSwitch = 0;
-    bool svgLayoutActive = false;
-    juce::Rectangle<int> svgLayoutBounds;
-    static bool isSvgExportGesture(const juce::ModifierKeys& modifiers);
     void showAnalyzerSettings(bool shouldShowSettings);
     void registerDockScreenset();
     void unregisterDockScreenset();
@@ -78,8 +63,6 @@ private:
     std::string dockScreensetId;
     void showAnalyzerPage(ana::AnalyzerPage page, bool shouldShowSettings);
     juce::String getActiveSettingsViewMode() const;
-    void showAboutPopup();
-    void dismissAboutPopup();
     void showAnimation(bool active);
     void ensureAnimationComponents();
     void showAnimationSettings();
@@ -91,10 +74,12 @@ private:
     void refreshOfflineActionControls();
     void refreshOfflineUpdateStatus();
     void syncDisplayedEditorSize();
+    void updateAlwaysOnTop();
 
 #if JUCE_MAC
-    void* svgExportKeyboardMonitor = nullptr;
+    void* squareResizeKeyboardMonitor = nullptr;
 #endif
+    window_geometry::MainWindowPin mainWindowPin;
     PluginProcessor& audioProcessor;
     ScopView scopDisplay;
     SettingsPanel settingsComponent;
@@ -103,7 +88,6 @@ private:
     LvlsView lvlsDisplay;
     ControlButton updateButton { "UD" };
     ana::ui::ControlHelp controlHelp;
-    std::unique_ptr<AboutPopup> aboutPopup;
     std::unique_ptr<SettingsWindow> settingsWindow;
     std::unique_ptr<SnapshotsWindowContent> snapshotsContent;
     std::shared_ptr<AnimationSettings> animationSettings = std::make_shared<AnimationSettings>();
@@ -123,9 +107,6 @@ private:
     bool displayedOffline = false;
     bool displayedModeAvailable = false;
     bool offlineActionControlsInitialized = false;
-    ControlButton fullSourceButton { "OF" };
-    ControlButton clearButton { "clear" };
-    ControlButton freezeButton { "FRZ" };
     ControlButton aboutButton { "ABOUT" };
     WindowDragHandle windowDragHandle { *this };
     bool udDragPressed=false, udDragMoved=false;
@@ -136,8 +117,6 @@ private:
     bool editorSizeSavePending = false;
     ana::AnalyzerPage activePage = ana::AnalyzerPage::spec;
     bool showingAnalyzerSettings = false;
-    bool cleanViewActive = false;
-    bool scopFrozen = false;
     double animationPausedSince = -1.0;
     bool automaticPauseAnimation = false;
     bool pauseAnimationDismissed = false;

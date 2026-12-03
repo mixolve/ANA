@@ -1,6 +1,5 @@
 #include "View.h"
 #include "shared/spec/NoteNames.h"
-#include "shared/shell/PlotVisibility.h"
 #include "shared/corr/Settings.h"
 #include "shared/spec/AveragingAndSmoothing.h"
 #include "shared/spec/Smoothing.h"
@@ -156,7 +155,7 @@ void CorrView::paint(juce::Graphics& graphics)
         PluginProcessor::corrCursorReadoutParameterId);
     const auto* cursorVerticalReadout = processor.getRawParameterValue(
         PluginProcessor::corrCursorVerticalReadoutParameterId);
-    if (! processor.isCleanView() && cursorInside)
+    if (cursorInside)
     {
         graphics.setColour(ana::ui::white);
         if (cursorReadout == nullptr || cursorReadout->load(std::memory_order_relaxed) >= 0.5f)
@@ -265,8 +264,6 @@ void CorrView::resized()
     auto topArea = juce::Rectangle<int>(plotBounds.getX(), plotBounds.getY(),
                                         plotBounds.getWidth(), ana::ui::controlHeight);
     topArea.removeFromLeft(ana::ui::analyzer_detail::topLeftOverlayWidth(*this));
-    const int overlayWidth=ana::ui::analyzer_detail::topRightOverlayWidth(*this);
-    if(overlayWidth>0) topArea.removeFromRight(overlayWidth+(showVerticalZoom?0:bandRangeSliderHeight+ana::ui::gap.pixels()));
     auto topReadouts = topArea.removeFromRight(coefficientReadoutWidth);
     ana::ui::gap.removeFromRight(topArea);
     ana::ui::FixedGapRow topReadoutControls(topReadouts);
@@ -300,8 +297,6 @@ void CorrView::resized()
         : juce::Rectangle<int>());
     syncRangeSliders();
     refreshControls();
-    if (processor.isCleanView())
-        ana::ui::hidePlotControls(*this);
 }
 
 void CorrView::mouseDown(const juce::MouseEvent& event)
@@ -316,13 +311,6 @@ void CorrView::mouseDown(const juce::MouseEvent& event)
 
 void CorrView::mouseMove(const juce::MouseEvent& event)
 {
-    if (processor.isCleanView())
-    {
-        cursorInside = false;
-        clearCursorReadouts(cursorReadoutLabel, cursorNoteReadoutLabel, cursorVerticalReadoutLabel);
-        return;
-    }
-
     const auto plotBounds = getPlotBounds();
     const auto nextCursorInside = plotBounds.contains(event.position);
     if (cursorInside == nextCursorInside && cursorPosition == event.position)
@@ -488,8 +476,6 @@ void CorrView::syncRangeSliders()
     corrRangeSlider.setRange(
         ana::corr::toInvertedNormalised(std::max(lowRange, highRange), frequencyMode),
         ana::corr::toInvertedNormalised(std::min(lowRange, highRange), frequencyMode));
-    if (processor.isCleanView())
-        ana::ui::hidePlotControls(*this);
 }
 
 void CorrView::refreshControls()
@@ -527,8 +513,6 @@ void CorrView::refreshControls()
         || horizontalZoom->load(std::memory_order_relaxed) >= 0.5f);
     corrRangeSlider.setVisible(verticalZoom == nullptr
         || verticalZoom->load(std::memory_order_relaxed) >= 0.5f);
-    if (processor.isCleanView())
-        ana::ui::hidePlotControls(*this);
 }
 
 void CorrView::updateFrequencyRangeFromSlider()
@@ -565,8 +549,6 @@ void CorrView::updateCorrRangeFromSlider()
 juce::Rectangle<float> CorrView::getPlotBounds() const noexcept
 {
     auto bounds = getLocalBounds().toFloat();
-    if (processor.isCleanView())
-        return bounds;
     const auto* horizontalZoom = processor.getRawParameterValue(
         PluginProcessor::corrHorizontalZoomParameterId);
     const auto* verticalZoom = processor.getRawParameterValue(

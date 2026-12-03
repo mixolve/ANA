@@ -293,8 +293,7 @@ class MarkdownLinkRow final : public MarkdownRowComponent
 public:
     MarkdownLinkRow(juce::String text, juce::String urlText, juce::Font rowFont = ana::ui::makeFont())
         : linkButton(std::move(text),
-                     urlText.startsWithIgnoreCase("ana-manual://")
-                         || urlText.startsWithIgnoreCase("ana-licenses://")
+                     urlText.startsWithIgnoreCase("ana-licenses://")
                          ? juce::URL {}
                          : juce::URL(urlText))
     {
@@ -312,19 +311,7 @@ public:
         linkButton.setSize(1, ana::ui::controlHeight);
         linkButton.changeWidthToFitText();
 
-        if (urlText.startsWithIgnoreCase("ana-manual://"))
-        {
-            linkButton.onClick = []
-            {
-                const auto manualUrl = createOfflineDocumentUrl(
-                    "manual.md", BinaryData::manual_md,
-                    static_cast<size_t>(BinaryData::manual_mdSize));
-
-                if (manualUrl.isWellFormed())
-                    manualUrl.launchInDefaultBrowser();
-            };
-        }
-        else if (urlText.startsWithIgnoreCase("ana-licenses://"))
+        if (urlText.startsWithIgnoreCase("ana-licenses://"))
         {
             linkButton.onClick = []
             {

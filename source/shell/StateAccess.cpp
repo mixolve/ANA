@@ -206,33 +206,6 @@ void PluginProcessor::setScopBandsEqualHeight(bool enabled)
     }
 }
 
-bool PluginProcessor::areLvlsPartsCentered() const noexcept
-{
-    return bool(parameters.state.getProperty("ui.lvls.parts-centered",true));
-}
-
-void PluginProcessor::setLvlsPartsCentered(bool enabled)
-{
-    parameters.state.setProperty("ui.lvls.parts-centered",enabled,nullptr);
-    if (enabled) setLvlsSectionWeights({1.0f,1.0f,1.0f});
-}
-
-std::array<float, 3> PluginProcessor::getLvlsSectionWeights() const noexcept
-{
-    std::array<float, 3> weights {};
-
-    for (size_t index = 0; index < weights.size(); ++index)
-    {
-        const auto stored = static_cast<float>(parameters.state.getProperty(
-            lvlsSectionWeightStateKeys[index], 1.0));
-        weights[index] = std::isfinite(stored) && stored > 0.0f ? stored : 1.0f;
-    }
-
-    normalizeLayoutWeights(weights);
-
-    return weights;
-}
-
 std::array<float, ana::dsp::LinkwitzRileyCrossover::numBands>
 PluginProcessor::getScopBandHeightWeights() const noexcept
 {
@@ -276,12 +249,6 @@ int PluginProcessor::getDisplayChoiceIndex() const noexcept
 {
     const auto page = getAnalyzerPageState();
     return page == ana::AnalyzerPage::spec ? int(isSpecMapView()) : static_cast<int>(page) + 1;
-}
-
-bool PluginProcessor::isCleanView() const noexcept
-{
-    const auto* clean = parameters.getRawParameterValue(cleanViewParameterId);
-    return clean != nullptr && clean->load(std::memory_order_relaxed) >= 0.5f;
 }
 
 bool PluginProcessor::isScreensaverEnabled() const noexcept

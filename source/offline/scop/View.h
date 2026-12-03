@@ -30,8 +30,7 @@ private:
     void createBandExtras(size_t bandIndex) override;
     void refreshBandExtras(
         size_t bandIndex, juce::Rectangle<int> laneBounds, bool isVisibleBand,
-        bool zoomAvailable, bool showVerticalZoomSlider,
-        int topControlsBottom) override;
+        bool showVerticalZoomSlider) override;
     bool isBandNormalizationEnabled(size_t bandIndex) const override;
     int minimumBandHeight() const noexcept override;
     const ana::scop::Envelope* getBandEnvelope(

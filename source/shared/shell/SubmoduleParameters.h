@@ -10,10 +10,20 @@ namespace ana::submodules
 {
 inline juce::String parameterName(const juce::String& id)
 {
-    return id.toUpperCase().replace("/", " / ");
+    auto name = id.toUpperCase().replace("/", " / ");
+    name = name.replace(" / CUR-HZR", " / CURSOR HORIZ")
+               .replace(" / CUR-VERT", " / CURSOR VERT")
+               .replace(" / CUR-NOTE", " / CURSOR NOTE")
+               .replace(" / RO-HORIZ", " / READOUT HORIZ")
+               .replace(" / RO-VERT", " / READOUT VERT")
+               .replace(" / DOCK-COUNT", " / DOCK SIZE")
+               .replace(" / CROSS-COUNT", " / XOVERS")
+               .replace(" / CROSS-", " / SPLIT ");
+    if (id == "lvls/metrics/visible") return "LVLS / OTHERS / VISIBLE";
+    return name;
 }
 
-inline constexpr std::array<std::array<const char*, 2>, 18> specIds {{
+inline constexpr std::array<std::array<const char*, 2>, 17> specIds {{
     { "spec/freq/fft-size", "spec/map/fft-size" },
     { "spec/freq/freq-scale", "spec/map/freq-scale" },
     { "spec/freq/slope", "spec/map/slope" },
@@ -28,7 +38,6 @@ inline constexpr std::array<std::array<const char*, 2>, 18> specIds {{
     { "spec/freq/cur-note", "spec/map/cur-note" },
     { "spec/freq/cur-hzr", "spec/map/cur-hzr" },
     { "spec/freq/cur-vert", "spec/map/cur-vert" },
-    { "spec/freq/monitor", "spec/map/monitor" },
     { "spec/freq/zoom-horiz", "spec/map/zoom-horiz" },
     { "spec/freq/zoom-vert", "spec/map/zoom-vert" },
     { "spec/freq/monitor-mode", "spec/map/monitor-mode" }

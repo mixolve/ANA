@@ -58,8 +58,6 @@ private:
     EllipsisLabel cursorReadoutLabel;
     EllipsisLabel cursorNoteReadoutLabel;
     EllipsisLabel cursorVerticalReadoutLabel;
-    std::array<std::unique_ptr<ControlButton>, ana::spec::monitorModeCount> monitorButtons;
-    ControlButton splitButton { "SPLIT" };
     RangeSlider frequencyRangeSlider;
     RangeSlider verticalRangeSlider { RangeSlider::Orientation::vertical };
     std::vector<float> primarySpec;

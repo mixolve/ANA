@@ -1,5 +1,4 @@
 #include "View.h"
-#include "shared/shell/PlotVisibility.h"
 #include "Processor.h"
 #include "shell/Processor.h"
 #include "shared/shell/Theme.h"

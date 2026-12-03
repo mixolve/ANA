@@ -13,7 +13,7 @@ public:
     void refreshMode() { realtime.setVisible(!processor.isOfflineMode()); offline.setVisible(processor.isOfflineMode()); resized(); }
     void resized() override { realtime.setBounds(getLocalBounds()); offline.setBounds(getLocalBounds()); }
     void setFrozen(bool value) { realtime.setFrozen(value); }
-    void clearHistory() { realtime.clearHistory(); }
+    bool isFrozen() const noexcept { return realtime.isFrozen(); }
     void refreshWaveform() { if (processor.isOfflineMode()) offline.refreshWaveform(); }
     void refreshBandLayout() { realtime.refreshBandLayout(); offline.refreshBandLayout(); }
     void setLinkedNormalization(bool enabled)
@@ -22,7 +22,6 @@ public:
         else realtime.setLinkedNormalization(enabled);
     }
     void refreshDisplaySettings() { if (processor.isOfflineMode()) offline.refreshDisplaySettings(); else realtime.refreshDisplaySettings(); }
-    void setFullSourceView(bool value) { realtime.setFullSourceView(value); offline.setFullSourceView(value); }
 private:
     PluginProcessor& processor;
     RealtimeScopView realtime;

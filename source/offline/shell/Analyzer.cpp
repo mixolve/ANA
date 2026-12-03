@@ -336,80 +336,6 @@ static bool analyseMapSourceSegmentDirect(
         }, shouldCancel, onProgress);
 }
 
-static bool analyseTakeSource(
-    offline::AnalysisResult& result,
-    juce::ARAAudioSource& source,
-    const dsp::LinkwitzRileyCrossover::CrossoverFrequencies& frequencies,
-    const size_t crossoverCount,
-    const float scopSlopeDbPerOctave,
-    const bool includeScop,
-    const bool includeSpec,
-    const bool includeCorr,
-    const bool includeLvls,
-    const LvlsConfig& lvlsConfig,
-    SpectrogramMapWriter* specMapWriter,
-    const std::function<bool()>& shouldCancel,
-    const std::function<void(float)>& onProgress)
-{
-    const auto sourceRate = source.getSampleRate();
-    const auto sourceSampleCount = source.getSampleCount();
-    const auto columnCount = includeScop
-        ? result.bands.front().front().minimums.size() : size_t { 1 };
-
-    if (sourceRate <= 0.0 || sourceSampleCount <= 0 || columnCount == 0)
-        return true;
-
-    if (specMapWriter != nullptr)
-    {
-        juce::ARAAudioSourceReader mapReader(&source);
-        if (! analyseMapSourceSegmentDirect(
-                result, mapReader, 0, sourceSampleCount,
-                result.startTimeSeconds, result.startTimeSeconds + result.durationSeconds,
-                1.0, *specMapWriter,
-                [&result, sourceRate] (const double sourceSample)
-                {
-                    return result.startTimeSeconds + sourceSample / sourceRate;
-                },
-                shouldCancel, onProgress))
-            return false;
-
-        if (! includeScop && ! includeCorr && ! includeLvls)
-            return true;
-    }
-
-    resetSegmentStreams(result, includeSpec && specMapWriter == nullptr, includeCorr);
-    juce::ARAAudioSourceReader reader(&source);
-    dsp::LinkwitzRileyCrossover crossover;
-    scop::SlopeCompensator slopeCompensator;
-    if (includeScop)
-    {
-        // Filtering follows readSourceBlocks' output rate (possibly resampled).
-        crossover.prepare(analysisSampleRate(result, sourceRate));
-        slopeCompensator.prepare(analysisSampleRate(result, sourceRate));
-        slopeCompensator.setSlope(scopSlopeDbPerOctave);
-        crossover.setCrossoverCount(crossoverCount);
-        crossover.setCrossoverFrequencies(frequencies);
-    }
-    const auto analysisRate = analysisSampleRate(result, sourceRate);
-    return readSourceBlocks(reader, 0, sourceSampleCount, 1.0f, analysisRate,
-        [&] (juce::AudioBuffer<float>& buffer, const double position, const double sourceIncrement)
-        {
-            processBlock(result, buffer, analysisRate,
-                         includeSpec && specMapWriter == nullptr, includeCorr, includeLvls, lvlsConfig);
-            if (! includeScop)
-                return;
-            const auto* left = buffer.getReadPointer(0);
-            const auto* right = buffer.getReadPointer(1);
-            for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
-            {
-                const auto time = (position + sample * sourceIncrement) / static_cast<double>(sourceSampleCount);
-                const auto column = std::min(columnCount - 1,
-                    static_cast<size_t>(time * static_cast<double>(columnCount)));
-                accumulateScopSample(result, crossover, slopeCompensator, column, left[sample], right[sample]);
-            }
-        }, shouldCancel, onProgress);
-}
-
 static void initialiseEnvelopes(offline::AnalysisResult& result, const size_t columnCount)
 {
     const auto initialise = [columnCount] (auto& envelopes)
@@ -541,7 +467,6 @@ static bool analyseHostTakeChoices(
     offline::AnalysisResult& result,
     ARA::PlugIn::DocumentController* documentController,
     const std::vector<offline::SourceChoice>& choices,
-    const juce::String& sourceId,
     const int takeNumber,
     const dsp::LinkwitzRileyCrossover::CrossoverFrequencies& frequencies,
     const size_t crossoverCount,
@@ -567,8 +492,7 @@ static bool analyseHostTakeChoices(
     std::vector<const offline::SourceChoice*> selectedChoices;
     for (const auto& choice : choices)
     {
-        if (! choice.hostEnumerated
-            || (sourceId.isNotEmpty() && choice.sourceId != sourceId))
+        if (! choice.hostEnumerated)
             continue;
 
         const auto chosenTake = takeNumber == 2 && itemsWithSecondTake.count(choice.sourceId) != 0
@@ -729,7 +653,7 @@ std::shared_ptr<offline::AnalysisResult> analysePlaybackRegions(
     {
         if (! analyseHostTakeChoices(
                 *result, documentController, sourceChoices,
-                request.sourceId, request.takeNumber, request.frequencies,
+                request.takeNumber, request.frequencies,
                 crossoverCount, request.scopSlopeDbPerOctave, columnCount, includeScop, includeSpec,
                 includeCorr, includeLvls, lvlsConfig, specMapWriter.get(),
                 shouldCancel, onProgress))
@@ -747,7 +671,7 @@ std::shared_ptr<offline::AnalysisResult> analysePlaybackRegions(
     {
         return playbackRegion != nullptr
             && matchesSelection(*playbackRegion, sourceChoices,
-                                       request.sourceId, request.takeNumber);
+                                       request.takeNumber);
     };
 
     std::vector<juce::ARAPlaybackRegion*> selectedPlaybackRegions;
@@ -762,19 +686,10 @@ std::shared_ptr<offline::AnalysisResult> analysePlaybackRegions(
         lastTime = std::max(lastTime, playbackRegion->getEndInPlaybackTime());
     }
 
-    juce::ARAAudioModification* directTake = nullptr;
     if (firstTime > lastTime)
     {
-        directTake = findTakeModification(
-            documentController, sourceChoices, request.sourceId, request.takeNumber);
-        if (directTake == nullptr || directTake->getAudioSource() == nullptr)
-        {
-            result->selectionEmpty = true;
-            return result;
-        }
-
-        firstTime = 0.0;
-        lastTime = directTake->getAudioSource()->getDuration();
+        result->selectionEmpty = true;
+        return result;
     }
 
     result->startTimeSeconds = firstTime;
@@ -900,7 +815,7 @@ std::shared_ptr<offline::AnalysisResult> analysePlaybackRegions(
                    / static_cast<float>(regionCount));
     }
 
-    if (directTake == nullptr && includeCorr && result->corr != nullptr)
+    if (includeCorr && result->corr != nullptr)
     {
         result->corr->beginOfflineMinimumPass();
 
@@ -954,32 +869,6 @@ std::shared_ptr<offline::AnalysisResult> analysePlaybackRegions(
             ++completedRegions;
             onProgress(0.5f + 0.5f * static_cast<float>(completedRegions)
                        / static_cast<float>(regionCount));
-        }
-    }
-
-    if (directTake != nullptr)
-    {
-        if (! analyseTakeSource(
-                *result, *directTake->getAudioSource(), request.frequencies,
-                crossoverCount, request.scopSlopeDbPerOctave, includeScop, includeSpec,
-                includeCorr, includeLvls, lvlsConfig, specMapWriter.get(),
-                shouldCancel, [&] (const float progress)
-                {
-                    onProgress((includeCorr ? 0.5f : 1.0f) * progress);
-                }))
-            return {};
-
-        if (includeCorr && result->corr != nullptr)
-        {
-            result->corr->beginOfflineMinimumPass();
-            if (! analyseTakeSource(
-                    *result, *directTake->getAudioSource(), request.frequencies,
-                    crossoverCount, request.scopSlopeDbPerOctave, false, false, true, false,
-                    lvlsConfig, nullptr, shouldCancel, [&] (const float progress)
-                    {
-                        onProgress(0.5f + 0.5f * progress);
-                    }))
-                return {};
         }
     }
 

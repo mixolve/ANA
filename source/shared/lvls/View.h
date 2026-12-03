@@ -18,25 +18,18 @@ class LvlsView final : public juce::Component, private juce::Timer
 public:
     explicit LvlsView(PluginProcessor& processorRef);
 
-    void refreshPartLayout();
     void paint(juce::Graphics& graphics) override;
     void resized() override;
-    void mouseMove(const juce::MouseEvent& event) override;
-    void mouseExit(const juce::MouseEvent& event) override;
     void mouseDown(const juce::MouseEvent& event) override;
-    void mouseDrag(const juce::MouseEvent& event) override;
-    void mouseUp(const juce::MouseEvent& event) override;
 
 private:
     void timerCallback() override;
     void refreshPersistentViewState();
     void setPersistentParameter(const char* parameterId, float value);
     void layoutPeakModeButtons();
-    int getLvlsWidth(bool loudness = false) const noexcept;
     std::array<bool, 3> getVisibleParts() const noexcept;
     std::array<int, 3> getMinimumPartWidths() const noexcept;
     std::array<juce::Rectangle<int>, 3> getPartBounds() const noexcept;
-    int findPartSeparator(int x) const noexcept;
 
     PluginProcessor& processor;
     std::array<float, 4> peakValues { ana::lvls::LvlsProcessor::minimumDecibels, ana::lvls::LvlsProcessor::minimumDecibels, ana::lvls::LvlsProcessor::minimumDecibels, ana::lvls::LvlsProcessor::minimumDecibels };
@@ -68,13 +61,6 @@ private:
     juce::String halfWaveRmsDifferenceReadout { "---" };
     uint64_t displayedRevision = 0;
     bool displayedOffline = false;
-    std::array<float, 3> partWeights { 1.0f, 1.0f, 1.0f };
-    std::array<int, 3> dragStartWidths {};
-    int draggedPartSeparator = -1;
-    int draggedLeftPart = -1;
-    int draggedRightPart = -1;
-    int hoveredPartSeparator = -1;
-    int dragStartX = 0;
     ControlButton peakModeButton { "PEAK" };
     ControlButton rmsModeButton { "RMS" };
     ControlButton peakChannelModeButton { "MS" };

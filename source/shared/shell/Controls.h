@@ -73,19 +73,6 @@ public:
     void paintOverChildren(juce::Graphics&) override;
     void mouseEnter(const juce::MouseEvent&) override { repaint(); }
     void mouseExit(const juce::MouseEvent&) override { repaint(); }
-    void setDrawBackground(const bool shouldDraw) noexcept
-    {
-        drawBackground = shouldDraw;
-        repaint();
-    }
-    void setHoverEnabled(const bool enabled) noexcept
-    {
-        hoverEnabled = enabled;
-        hover.inherit(false);
-        repaint();
-    }
-    void setDrawOutline(bool enabled) { drawOutline = enabled; repaint(); }
-    void setHoverWhenReadOnly(bool enabled) { hoverWhenReadOnly = enabled; }
     void setHideWhenEmpty(const bool shouldHide) noexcept
     {
         hideWhenEmpty = shouldHide;
@@ -112,10 +99,6 @@ private:
     void alignEditorToPaintedText();
     bool marqueePending = false;
     int textVerticalOffset = 0;
-    bool drawBackground = true;
-    bool drawOutline = true;
-    bool hoverWhenReadOnly = false;
-    bool hoverEnabled = true;
     bool hideWhenEmpty = false;
 };
 
@@ -149,7 +132,6 @@ public:
     void resized() override { slotIndicator.layout(getLocalBounds(),squareStyle && bottomSlotVisible); }
     void setSlotIndicatorVisible(bool visible) { bottomSlotVisible=visible; resized(); repaint(); }
     void bindHostSlots(HostSlots* slots,std::function<juce::String()> id) { slotIndicator.bind(slots,std::move(id)); resized(); }
-    void copyHostSlotBinding(const ControlButton& source) { bottomSlotVisible=source.bottomSlotVisible; slotIndicator.copyBindingFrom(source.slotIndicator); resized(); }
     std::function<juce::String()> valueTextProvider;
     std::function<bool()> isMarked;
     std::function<void()> onMark;

@@ -1,4 +1,5 @@
 #include "shared/shell/ControlDock.h"
+#include "shared/shell/AboutPanel.h"
 #include "shared/shell/SlotsPanel.h"
 #include "shared/shell/NumericValueBox.h"
 #include "shared/shell/HostShortcutDocumentWindow.h"
@@ -9,11 +10,9 @@
 #include "Processor.h"
 #include "offline/shell/EditorRenderer.h"
 #include "shared/shell/Theme.h"
-#include "shared/shell/SvgExport.h"
 #include "shared/shell/EditorMinimumWidth.h"
 #include "shared/shell/AuxiliaryWindowFocus.h"
 #include "shared/shell/GraphColours.h"
-#include "shared/shell/AuxiliaryWindowFooter.h"
 #include "shared/shell/EditorWindowResize.h"
 #include "shared/shell/WindowGeometry.h"
 #include "shared/scop/Layout.h"
@@ -36,6 +35,7 @@ namespace
 constexpr int defaultEditorHeight = minimumEditorHeight;
 constexpr int maximumSettingsWindowHeight = 1200;
 constexpr auto settingsVisibilityKey = "ana.settings.dock.visible";
+constexpr auto settingsHeightKey = "ana.settings.expanded.height";
 constexpr int snapshotFileMagic = 0x414e4153; // "ANAS"
 constexpr int snapshotFileVersion = 3;
 constexpr int maximumSnapshotNameLength = 256;
@@ -136,6 +136,12 @@ public:
         addAndMakeVisible(viewport);
     }
 
+    explicit SettingsPage(AboutPanel& document)
+        : SettingsPage(static_cast<juce::Component&>(document))
+    {
+        aboutDocument = &document;
+    }
+
     ~SettingsPage() override
     {
         if (auto* content = viewport.getViewedComponent()) content->removeComponentListener(this);
@@ -175,14 +181,28 @@ public:
         using namespace ana::ui::square;
         auto bounds = getLocalBounds().reduced(spacing);
         bounds.removeFromTop(spacing);
-        const auto header = bounds.removeFromTop(size);
-        back.setBounds(header.withWidth(size));
-        scrollControl.setBounds(header.withLeft(header.getRight() - size));
+        if (aboutDocument != nullptr)
+        {
+            back.setBounds(bounds.removeFromLeft(size).withHeight(size));
+            scrollControl.setBounds(bounds.removeFromRight(size).withHeight(size));
+            bounds.reduce(spacing, 0);
+        }
+        else
+        {
+            const auto header = bounds.removeFromTop(size);
+            back.setBounds(header.withWidth(size));
+            scrollControl.setBounds(header.withLeft(header.getRight() - size));
+            bounds.removeFromTop(spacing);
+        }
         if (invertShow.isVisible())
             invertShow.setBounds(footerBounds(scrollControl.getBounds()));
-        bounds.removeFromTop(spacing);
         viewport.setBounds(bounds);
-        if (auto* content = viewport.getViewedComponent()) content->setSize(bounds.getWidth(), content->getHeight());
+        if (auto* content = viewport.getViewedComponent())
+        {
+            const auto height = aboutDocument != nullptr ? aboutDocument->getPreferredHeight(bounds.getWidth())
+                                                         : content->getHeight();
+            content->setSize(bounds.getWidth(), height);
+        }
         viewport.setViewPosition(0, juce::jlimit(0, maxScroll(), viewport.getViewPositionY()));
         syncScroll();
     }
@@ -201,7 +221,7 @@ public:
 
     bool keyPressed(const juce::KeyPress& key) override
     {
-        if (!key.isKeyCode(juce::KeyPress::escapeKey) || !onBack) return false;
+        if (aboutDocument != nullptr || !key.isKeyCode(juce::KeyPress::escapeKey) || !onBack) return false;
         onBack();
         return true;
     }
@@ -236,6 +256,7 @@ private:
         void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override {}
     };
     Viewport viewport;
+    AboutPanel* aboutDocument = nullptr;
     ControlButton back { "BACK" };
     juce::Slider scrollSlider;
     NumericValueBox scrollControl { scrollSlider };
@@ -300,14 +321,19 @@ public:
         choicePrompt->toFront(true);
     }
 
-    void showAboutPopup(AboutPopup& popup)
+    void showAboutPage()
     {
-        dismissChoicePrompt(); dismissResetPrompt();
-        about = &popup;
-        addAndMakeVisible(popup);
-        popup.setBounds(getLocalBounds());
-        popup.toFront(true);
-        popup.grabKeyboardFocus();
+        if (aboutPage == nullptr)
+        {
+            about = std::make_unique<AboutPanel>();
+            aboutPage = std::make_unique<SettingsPage>(*about);
+        }
+        showPage(*aboutPage);
+    }
+
+    void dismissAboutPage()
+    {
+        if (activePage == aboutPage.get()) dismissPage();
     }
 
     void showSlotsPopup()
@@ -421,7 +447,6 @@ public:
             dock.setBounds(area.removeFromBottom(ControlDock::expandedHeight));
             panel.setBounds(area);
         }
-        if (about != nullptr) { about->setBounds(getLocalBounds()); about->toFront(true); }
         if (choicePrompt != nullptr)
         {
             choicePrompt->setBounds(getLocalBounds());
@@ -546,9 +571,9 @@ private:
 
     SettingsPanel& panel;
     ana::ui::ControlHelp controlHelp;
-    juce::Component::SafePointer<AboutPopup> about;
+    std::unique_ptr<AboutPanel> about;
     std::unique_ptr<SlotsPanel> slotsList;
-    std::unique_ptr<SettingsPage> slotsPage, snapshotsPage;
+    std::unique_ptr<SettingsPage> slotsPage, snapshotsPage, aboutPage;
     SettingsPage* activePage = nullptr;
     juce::Component::SafePointer<juce::Component> searchTarget;
     uint32_t searchStarted = 0;
@@ -695,7 +720,6 @@ public:
         visibilityControl.setInteractionEnabled(available);
         gainControl.setInteractionEnabled(available);
     }
-    int getColourIndex() const noexcept { return colourIndex; }
     juce::String getSnapshotName() const { return specView.getSnapshotName(snapshotIndex); }
 
     void setColourIndex(const int newIndex)
@@ -1318,6 +1342,36 @@ private:
 
 class SettingsWindow final : public HostShortcutDocumentWindow
 {
+    class HeightEdge final : public juce::ResizableEdgeComponent
+    {
+    public:
+        HeightEdge(SettingsWindow& windowIn, juce::ComponentBoundsConstrainer& constrainer, Edge edge)
+            : juce::ResizableEdgeComponent(&windowIn, &constrainer, edge), window(windowIn)
+        {
+            setAlwaysOnTop(true);
+            setMouseClickGrabsKeyboardFocus(false);
+        }
+
+        void paint(juce::Graphics&) override {}
+
+        void mouseDown(const juce::MouseEvent& event) override
+        {
+            startHeight = window.getHeight();
+            juce::ResizableEdgeComponent::mouseDown(event);
+        }
+
+        void mouseUp(const juce::MouseEvent& event) override
+        {
+            juce::ResizableEdgeComponent::mouseUp(event);
+            if (window.getHeight() != startHeight && !window.content.dock.dockOnly())
+                window.rememberExpandedHeight(window.getHeight());
+        }
+
+    private:
+        SettingsWindow& window;
+        int startHeight = 0;
+    };
+
 public:
     SettingsWindow(SettingsPanel& panel, SnapshotsWindowContent& snapshots, std::function<void()> closeCallbackIn)
         : HostShortcutDocumentWindow(ana::ui::square::panelBackground, Side::right),
@@ -1329,6 +1383,9 @@ public:
         setTitleBarHeight(0);
         setDropShadowEnabled(false);
         setResizable(false, false);
+        setConstrainer(&heightConstrainer);
+        addChildComponent(topResize);
+        addChildComponent(bottomResize);
         content.getProperties().set("topGapDragOnly", true);
         content.setSize(expandedWidth(), content.naturalHeight());
         setContentNonOwned(&content, false);
@@ -1339,7 +1396,6 @@ public:
             setTextInputActive(isEditing);
         };
         content.dock.onModeChanged=[this] { applyDockMode(); };
-        panelRef.onAlwaysOnTopChanged = [this] { restoreAlwaysOnTop(); };
         panelRef.onOpenSlots = [this]
         {
             expandForPage();
@@ -1393,12 +1449,12 @@ public:
        #endif
         disableBackgroundDragging();
         panelRef.onTextEditingChanged = nullptr;
-        panelRef.onAlwaysOnTopChanged = nullptr;
         panelRef.onOpenSlots = nullptr;
         panelRef.onOpenSnapshots = nullptr;
         panelRef.appendPageSearchResults = nullptr;
         panelRef.onSearchResult = nullptr;
         clearContentComponent();
+        setConstrainer(nullptr);
     }
 
     void showFor(juce::Component& owner)
@@ -1429,7 +1485,11 @@ public:
     void showAtScreensetBounds(juce::Component& owner, juce::Rectangle<int> bounds)
     {
         initialPositionRestored = true;
-        showAt(owner, bounds);
+        if (!content.dock.dockOnly() && bounds.getHeight() > 0)
+            rememberExpandedHeight(bounds.getHeight());
+        setTopLeftPosition(bounds.getPosition());
+        fitToContent();
+        showAt(owner, getBounds());
         rememberDockGeometry();
         scheduleDockMouseRegionSync();
     }
@@ -1438,6 +1498,9 @@ public:
     void resized() override
     {
         HostShortcutDocumentWindow::resized();
+        auto bounds = getLocalBounds();
+        topResize.setBounds(bounds.removeFromTop(2));
+        bottomResize.setBounds(bounds.removeFromBottom(4));
         rememberDockGeometry();
     }
 
@@ -1464,7 +1527,13 @@ public:
         }
     }
 
-    void showAboutPopup(AboutPopup& popup) { content.showAboutPopup(popup); }
+    void showAboutPage()
+    {
+        expandForPage();
+        content.showAboutPage();
+    }
+
+    void dismissAboutPage() { content.dismissAboutPage(); }
 
     void showChoicePrompt(ParameterControl& control)
     {
@@ -1500,11 +1569,13 @@ public:
         hideAuxiliaryWindow();
     }
 
+   #if !JUCE_MAC
     bool keyPressed(const juce::KeyPress& key) override
     {
         if (key == juce::KeyPress::returnKey && tryFocusSearch()) return true;
         return HostShortcutDocumentWindow::keyPressed(key);
     }
+   #endif
 
     void closeButtonPressed() override
     {
@@ -1529,19 +1600,42 @@ private:
         return gridWidth(settingsColumns(panelRef.getProcessor().getParameters().state)) + 2 * spacing;
     }
 
+    void rememberExpandedHeight(int height)
+    {
+        auto& state = panelRef.getProcessor().getParameters().state;
+        if (static_cast<int>(state.getProperty(settingsHeightKey, 0)) != height)
+            state.setProperty(settingsHeightKey, height, nullptr);
+    }
+
     void fitToContent()
     {
-        auto size = content.dock.collapsedSize();
-        if (!content.dock.dockOnly())
+        const auto expanded = !content.dock.dockOnly();
+        topResize.setVisible(expanded);
+        bottomResize.setVisible(expanded);
+        if (expanded && (topResize.isMouseButtonDown() || bottomResize.isMouseButtonDown()))
+            return;
+
+        if (!expanded)
         {
-            const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect(getScreenBounds());
-            const auto limit = display != nullptr ? juce::jmin(static_cast<int>(display->userBounds.getHeight()), maximumSettingsWindowHeight)
-                                                  : maximumSettingsWindowHeight;
-            size = {expandedWidth(), juce::jmin(content.naturalHeight(), limit)};
+            const auto size = content.dock.collapsedSize();
+            heightConstrainer.setSizeLimits(size.x, size.y, size.x, size.y);
+            if (getWidth() != size.x || getHeight() != size.y)
+                setSize(size.x, size.y);
+            return;
         }
-        if (getWidth() == size.x && getHeight() == size.y) return;
-        setResizeLimits(size.x, size.y, size.x, size.y);
-        setSize(size.x, size.y);
+
+        const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect(getScreenBounds());
+        const auto maximumHeight = display != nullptr
+            ? juce::jlimit(1, maximumSettingsWindowHeight, static_cast<int>(display->userBounds.getHeight()))
+            : maximumSettingsWindowHeight;
+        const auto minimum = juce::jmin(minimumEditorHeight, maximumHeight);
+        const auto width = expandedWidth();
+        const auto& state = panelRef.getProcessor().getParameters().state;
+        const auto preferredHeight = static_cast<int>(state.getProperty(settingsHeightKey, content.naturalHeight()));
+        const auto height = juce::jlimit(minimum, maximumHeight, preferredHeight);
+        heightConstrainer.setSizeLimits(width, minimum, width, maximumHeight);
+        if (getWidth() != width || getHeight() != height)
+            setSize(width, height);
     }
 
     void expandForPage()
@@ -1590,6 +1684,9 @@ private:
 
     SettingsPanel& panelRef;
     SettingsWindowContent content;
+    juce::ComponentBoundsConstrainer heightConstrainer;
+    HeightEdge topResize { *this, heightConstrainer, juce::ResizableEdgeComponent::topEdge };
+    HeightEdge bottomResize { *this, heightConstrainer, juce::ResizableEdgeComponent::bottomEdge };
     std::function<void()> closeCallback;
    #if JUCE_MAC
     void* searchShortcut = nullptr;
@@ -1616,21 +1713,14 @@ PluginEditor::PluginEditor(PluginProcessor& processorRef)
 {
     if (auto* view = getARAEditorView<ana::offline::EditorView>())
         view->attachStateProcessor(audioProcessor);
-    // Opening a new editor must never strand the user in CLEAN VIEW.
-    if (auto* clean = audioProcessor.getParameters().getParameter(PluginProcessor::cleanViewParameterId))
-        if (clean->getValue() >= 0.5f)
-            clean->setValueNotifyingHost(0.0f);
     displayedStateRevision = audioProcessor.getStateRevision();
     squareResizeMode = static_cast<bool>(audioProcessor.getParameters().state.getProperty("ui.square-resize", false));
     getProperties().set("emptyEditorBackground",true);
     setName("editor");
 #if JUCE_MAC
-    svgExportKeyboardMonitor = ana::svg_export::installKeyboardShortcut(*this, [this] { toggleSquareResizeMode(); });
+    squareResizeKeyboardMonitor = editor_window_resize::installSquareResizeShortcut(*this, [this] { toggleSquareResizeMode(); });
 #endif
-    for (auto* component : std::array<juce::Component*, 8> {
-             &scopDisplay, &specDisplay, &corrDisplay, &lvlsDisplay,
-             &fullSourceButton,
-             &clearButton, &freezeButton, &aboutButton })
+    for (auto* component : std::array<juce::Component*, 4> { &scopDisplay, &specDisplay, &corrDisplay, &lvlsDisplay })
         addAndMakeVisible(*component);
 
     updateButton.onClick = [this] { if(!udDragMoved) showAnalyzerSettings(!showingAnalyzerSettings); };
@@ -1642,17 +1732,11 @@ PluginEditor::PluginEditor(PluginProcessor& processorRef)
     updateButton.setSlotIndicatorVisible(false);
     updateButton.setTextHorizontalInset(2);
     updateButton.setComponentID("update-settings");
-    freezeButton.setTooltip("FREEZE");
-    fullSourceButton.setTooltip("FULL");
-    clearButton.setTooltip("CLEAR");
     aboutButton.addMouseListener(this, false);
     aboutButton.onClick = [this]
     {
-        if (animationOverlay == nullptr || !animationOverlay->isVisible())
-        {
-            if (aboutPopup != nullptr) dismissAboutPopup();
-            else showAboutPopup();
-        }
+        if (settingsWindow != nullptr && (animationOverlay == nullptr || !animationOverlay->isVisible()))
+            settingsWindow->showAboutPage();
     };
     addChildComponent(updateButton);
     updateButton.setVisible(true);
@@ -1677,7 +1761,7 @@ PluginEditor::PluginEditor(PluginProcessor& processorRef)
     locationButton.setClickingTogglesState(true);
     keepSecondTakeButton.setClickingTogglesState(true);
     locationButton.getProperties().set("oscParameterId",PluginProcessor::offlineMonitorParameterId);
-    keepSecondTakeButton.getProperties().set("oscParameterId",PluginProcessor::offlineKeepTakeParameterId);
+    keepSecondTakeButton.getProperties().set("oscParameterId",PluginProcessor::offlineKeepSecondTakeParameterId);
     refreshButton.setSquareRailVisible(true);
     refreshButton.getProperties().set("oscParameterId",PluginProcessor::offlineRefreshParameterId);
     locationButton.setInteractionEnabled(false);
@@ -1698,11 +1782,12 @@ PluginEditor::PluginEditor(PluginProcessor& processorRef)
     animationSettingsPanel->setName("unit.animation");
     animationSettingsPanel->onTextEditingChanged=[this](bool editing) { if (settingsComponent.onTextEditingChanged) settingsComponent.onTextEditingChanged(editing); };
     settingsComponent.attachAnimationContent(*animationSettingsPanel);
+    settingsComponent.onAlwaysOnTopChanged = [this] { updateAlwaysOnTop(); };
     settingsComponent.onTakeChanged = [this] { scopDisplay.refreshWaveform(); };
     keepSecondTakeButton.onClick = [this]
     {
         if (!audioProcessor.isOfflineMode()) return;
-        auto* parameter=audioProcessor.getParameters().getParameter(PluginProcessor::offlineKeepTakeParameterId);
+        auto* parameter=audioProcessor.getParameters().getParameter(PluginProcessor::offlineKeepSecondTakeParameterId);
         parameter->beginChangeGesture();
         audioProcessor.setOfflineKeepSecondTake(! audioProcessor.isOfflineKeepSecondTake());
         parameter->endChangeGesture();
@@ -1744,7 +1829,7 @@ PluginEditor::PluginEditor(PluginProcessor& processorRef)
         if (audioProcessor.isOfflineMode())
             scopDisplay.refreshWaveform();
     };
-    settingsComponent.onLvlsPartsLayoutChanged = [this] { lvlsDisplay.refreshPartLayout(); };
+    settingsComponent.onLvlsPartsLayoutChanged = [this] { lvlsDisplay.resized(); };
     settingsComponent.onAnalysisModeChanged = [this] { timerCallback(); };
     settingsComponent.onDisplaySelected = [safeEditor = juce::Component::SafePointer<PluginEditor>(this)] (int index)
     {
@@ -1779,43 +1864,17 @@ PluginEditor::PluginEditor(PluginProcessor& processorRef)
             settingsWindow->showResetPrompt(control);
     };
 
-    settingsComponent.onFreezeChanged = [this] (bool frozen)
-    {
-        freezeButton.setToggleState(frozen, juce::dontSendNotification);
-        if (freezeButton.onClick) freezeButton.onClick();
-    };
-    settingsComponent.onOverallFull = [this] { if (fullSourceButton.onClick) fullSourceButton.onClick(); };
-    settingsComponent.onScopClear = [this] { scopDisplay.clearHistory(); };
-
-    freezeButton.setClickingTogglesState(true);
-    freezeButton.onClick = [this]
+    settingsComponent.onFreezeChanged = [this](bool frozen)
     {
         if (audioProcessor.isOfflineMode()) return;
-        if (activePage == ana::AnalyzerPage::spec)
-            audioProcessor.getSpecProcessor().setFrozen(freezeButton.getToggleState());
-        else if (activePage == ana::AnalyzerPage::corr)
-            audioProcessor.getCorrProcessor().setFrozen(freezeButton.getToggleState());
-        else if (activePage == ana::AnalyzerPage::lvls)
-            audioProcessor.setLvlsFrozen(freezeButton.getToggleState());
-        else
+
+        switch (activePage)
         {
-            scopFrozen = freezeButton.getToggleState();
-            scopDisplay.setFrozen(scopFrozen);
+            case ana::AnalyzerPage::spec: audioProcessor.getSpecProcessor().setFrozen(frozen); break;
+            case ana::AnalyzerPage::corr: audioProcessor.getCorrProcessor().setFrozen(frozen); break;
+            case ana::AnalyzerPage::lvls: audioProcessor.setLvlsFrozen(frozen); break;
+            case ana::AnalyzerPage::scop: scopDisplay.setFrozen(frozen); break;
         }
-    };
-    fullSourceButton.onClick = [this]
-    {
-        if (audioProcessor.getScopSingleViewBand() >= 0)
-            return;
-        const auto enabled = ! audioProcessor.isScopFullSourceView();
-        audioProcessor.setScopFullSourceView(enabled);
-        scopDisplay.setFullSourceView(enabled);
-    };
-    clearButton.onClick = [this]
-    {
-        if (activePage != ana::AnalyzerPage::scop)
-            return;
-        scopDisplay.clearHistory();
     };
 
     showAnalyzerPage(audioProcessor.getAnalyzerPageState(),
@@ -1866,9 +1925,8 @@ PluginEditor::~PluginEditor()
         view->detachStateProcessor();
     unregisterDockScreenset();
 #if JUCE_MAC
-    ana::svg_export::removeKeyboardShortcut(svgExportKeyboardMonitor);
+    editor_window_resize::removeSquareResizeShortcut(squareResizeKeyboardMonitor);
 #endif
-    dismissAboutPopup();
     snapshotsContent->onTextEditingChanged = nullptr;
     settingsWindow.reset();
     settingsComponent.setSnapshotDockControls({});
@@ -2008,16 +2066,11 @@ void PluginEditor::loadDockScreensetState(juce::String serialized)
     settingsWindow->applyDockMode();
     const auto savedBounds = juce::Rectangle<int>(fields[4].getIntValue(), fields[5].getIntValue(),
                                                   fields[6].getIntValue(), fields[7].getIntValue());
-    // The current dock layout determines its size. The screenset restores its
-    // position, but does not stretch or distort the dock's standard controls.
-    auto bounds = settingsWindow->getBounds();
-    bounds.setPosition(savedBounds.getPosition());
-    settingsWindow->showAtScreensetBounds(*this, bounds);
+    settingsWindow->showAtScreensetBounds(*this, savedBounds);
 }
 
 void PluginEditor::showAnalyzerSettings(const bool shouldShowSettings)
 {
-    if (!shouldShowSettings) dismissAboutPopup();
     auto& state = audioProcessor.getParameters().state;
     if (bool(state.getProperty(settingsVisibilityKey, false)) != shouldShowSettings)
         state.setProperty(settingsVisibilityKey, shouldShowSettings, nullptr);
@@ -2052,16 +2105,6 @@ void PluginEditor::showAnalyzerPage(const ana::AnalyzerPage page,
     specDisplay.setVisible(page == ana::AnalyzerPage::spec);
     corrDisplay.setVisible(page == ana::AnalyzerPage::corr);
     lvlsDisplay.setVisible(page == ana::AnalyzerPage::lvls);
-    fullSourceButton.setEnabled(page == ana::AnalyzerPage::scop
-        && audioProcessor.getScopSingleViewBand() < 0);
-    freezeButton.setToggleState(page == ana::AnalyzerPage::spec
-                                    ? audioProcessor.getSpecProcessor().isFrozen()
-                                    : page == ana::AnalyzerPage::corr
-                                        ? audioProcessor.getCorrProcessor().isFrozen()
-                                    : page == ana::AnalyzerPage::lvls
-                                        ? audioProcessor.getLvlsProcessor().isFrozen()
-                                    : scopFrozen,
-                                juce::dontSendNotification);
     const auto settingsContextChanged = settingsComponent.setAnalyzerContext(
         page, getActiveSettingsViewMode());
     if (settingsWindow != nullptr)
@@ -2097,20 +2140,6 @@ juce::String PluginEditor::getActiveSettingsViewMode() const
     return {};
 }
 
-void PluginEditor::showAboutPopup()
-{
-    dismissAboutPopup();
-    aboutPopup = std::make_unique<AboutPopup>(
-        [safeEditor = juce::Component::SafePointer<PluginEditor>(this)]
-        {
-            if (safeEditor != nullptr)
-                safeEditor->dismissAboutPopup();
-        });
-    if (settingsWindow != nullptr) settingsWindow->showAboutPopup(*aboutPopup);
-    aboutButton.setToggleState(true, juce::dontSendNotification);
-    aboutPopup->grabKeyboardFocus();
-}
-
 void PluginEditor::showAnimation(const bool active)
 {
     if (! active && (automaticPauseAnimation || animationPausedSince >= 0.0))
@@ -2141,7 +2170,7 @@ void PluginEditor::showAnimation(const bool active)
         animationOverlay->setActive(active);
         if (active)
         {
-            dismissAboutPopup();
+            if (settingsWindow != nullptr) settingsWindow->dismissAboutPage();
             animationOverlay->toFront(false);
             updateButton.toFront(false);
         }
@@ -2175,11 +2204,11 @@ void PluginEditor::showAnimationSettings()
     settingsComponent.openAnimationBlock();
 }
 
-void PluginEditor::dismissAboutPopup()
+void PluginEditor::updateAlwaysOnTop()
 {
-    aboutPopup.reset();
-    aboutButton.setToggleState(false, juce::dontSendNotification);
-    repaint();
+    mainWindowPin.update(*this, settingsComponent.isAlwaysOnTopRequested());
+    if (settingsWindow != nullptr)
+        settingsWindow->restoreAlwaysOnTop();
 }
 
 void PluginEditor::syncDisplayedEditorSize()
@@ -2190,7 +2219,7 @@ void PluginEditor::syncDisplayedEditorSize()
     // preserved; only a stretched view is corrected by adopting the size the
     // host is really showing.
     auto* peer = getPeer();
-    if (peer == nullptr || ! isShowing() || svgLayoutActive
+    if (peer == nullptr || ! isShowing()
         || juce::Desktop::getInstance().getMainMouseSource().isDragging())
         return;
 
@@ -2245,10 +2274,9 @@ void PluginEditor::timerCallback()
             settingsWindow->applyDockMode();
         if (settingsVisible != showingAnalyzerSettings)
             showAnalyzerSettings(settingsVisible);
-        if (settingsWindow != nullptr)
-            settingsWindow->restoreAlwaysOnTop();
     }
     else syncDisplayedEditorSize();
+    updateAlwaysOnTop();
     loadAnimationSettings(*animationSettings, audioProcessor.getParameters());
     const auto animationActive = audioProcessor.isScreensaverEnabled();
     if (automaticPauseAnimation && !animationActive)
@@ -2315,18 +2343,6 @@ void PluginEditor::timerCallback()
         offlineActionControlsInitialized = true;
     }
 
-    const auto clean = audioProcessor.isCleanView();
-    if (cleanViewActive != clean)
-    {
-        cleanViewActive = clean;
-        if (clean)
-        {
-            dismissAboutPopup();
-        }
-        resized();
-        repaint();
-    }
-
     const auto restoredPage = audioProcessor.getAnalyzerPageState();
     if (restoredPage != activePage)
         showAnalyzerPage(restoredPage, showingAnalyzerSettings);
@@ -2341,25 +2357,21 @@ void PluginEditor::timerCallback()
         }
     }
 
-    fullSourceButton.setToggleState(audioProcessor.isScopFullSourceView(),
-                                    juce::dontSendNotification);
-    clearButton.setEnabled(!audioProcessor.isOfflineMode() && activePage == ana::AnalyzerPage::scop);
-    freezeButton.setEnabled(!audioProcessor.isOfflineMode());
-    fullSourceButton.setEnabled(activePage == ana::AnalyzerPage::scop
-        && audioProcessor.getScopSingleViewBand() < 0);
-    updateButton.setEnabled(true);
     if (settingsComponent.setAnalyzerContext(activePage, getActiveSettingsViewMode())
         && showingAnalyzerSettings && settingsWindow != nullptr)
         settingsWindow->refreshFor(*this);
-    freezeButton.setToggleState(activePage == ana::AnalyzerPage::spec
-                                    ? audioProcessor.getSpecProcessor().isFrozen()
-                                    : activePage == ana::AnalyzerPage::corr
-                                        ? audioProcessor.getCorrProcessor().isFrozen()
-                                    : activePage == ana::AnalyzerPage::lvls
-                                        ? audioProcessor.getLvlsProcessor().isFrozen()
-                                    : scopFrozen,
-                                juce::dontSendNotification);
-    settingsComponent.setActionStates(freezeButton.getToggleState(), audioProcessor.isScopFullSourceView(),
+    const auto frozen = [this]
+    {
+        switch (activePage)
+        {
+            case ana::AnalyzerPage::spec: return audioProcessor.getSpecProcessor().isFrozen();
+            case ana::AnalyzerPage::corr: return audioProcessor.getCorrProcessor().isFrozen();
+            case ana::AnalyzerPage::lvls: return audioProcessor.getLvlsProcessor().isFrozen();
+            case ana::AnalyzerPage::scop: return scopDisplay.isFrozen();
+        }
+        return false;
+    }();
+    settingsComponent.setActionStates(frozen, audioProcessor.isScopFullSourceView(),
                                       !audioProcessor.isOfflineMode(), audioProcessor.getScopSingleViewBand() < 0);
 
     if (editorSizeSavePending
@@ -2373,15 +2385,13 @@ void PluginEditor::timerCallback()
 void PluginEditor::refreshOfflineSelectionButtons()
 {
     const auto choices = audioProcessor.getSourceChoices();
-    audioProcessor.refreshOfflineSelection(choices);
-    const auto sourceId = audioProcessor.getSelectedOfflineSourceId();
     const auto takeEnabled = audioProcessor.isOfflineMode() && audioProcessor.isOfflineSourceAvailable()
         && !audioProcessor.isOfflineMonitorLocation();
-    const auto hasTake = [&choices, &sourceId, takeEnabled](int number)
+    const auto hasTake = [&choices, takeEnabled](int number)
     {
-        return takeEnabled && std::any_of(choices.begin(), choices.end(), [&sourceId, number](const auto& choice)
+        return takeEnabled && std::any_of(choices.begin(), choices.end(), [number](const auto& choice)
         {
-            return choice.takeNumber == number && (sourceId.isEmpty() || choice.sourceId == sourceId);
+            return choice.takeNumber == number;
         });
     };
     settingsComponent.setTakeChoices(hasTake(1), hasTake(2), audioProcessor.getSelectedOfflineTakeNumber());
@@ -2390,26 +2400,17 @@ void PluginEditor::refreshOfflineSelectionButtons()
 
 
 
-bool PluginEditor::isSvgExportGesture(const juce::ModifierKeys& modifiers)
-{
-    return modifiers.isCtrlDown() && modifiers.isAltDown() && modifiers.isShiftDown()
-#if JUCE_MAC
-        && !modifiers.isCommandDown()
-#endif
-        ;
-}
-
 bool PluginEditor::keyPressed(const juce::KeyPress& key)
 {
-    if (isSvgExportGesture(key.getModifiers()) && (key.isKeyCode('R') || key.isKeyCode('r')))
+    const auto modifiers = key.getModifiers();
+    if ((key.isKeyCode('R') || key.isKeyCode('r'))
+        && modifiers.isCtrlDown() && modifiers.isAltDown() && modifiers.isShiftDown()
+       #if JUCE_MAC
+        && !modifiers.isCommandDown()
+       #endif
+    )
     {
         toggleSquareResizeMode();
-        return true;
-    }
-    if (isSvgExportGesture(key.getModifiers())
-        && (key.isKeyCode('E') || key.isKeyCode('e')))
-    {
-        ana::svg_export::chooseFile(*this);
         return true;
     }
     return juce::AudioProcessorEditor::keyPressed(key);
