@@ -610,8 +610,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
     layout.add(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID { displayChoiceParameterId, 1 },
         ana::submodules::parameterName(displayChoiceParameterId),
-        juce::StringArray { "SPEC FREQ", "SPEC MAP", "CORR SIGNED", "CORR PHASE",
-                            "CORR FREQ", "LVLS", "SCOP" }, 0,
+        juce::StringArray { "SPEC FREQ", "SPEC MAP", "CORR", "LVLS", "SCOP" }, 0,
         juce::AudioParameterChoiceAttributes().withAutomatable(false).withMeta(true)));
 
     layout.add(std::make_unique<juce::AudioParameterFloat>(

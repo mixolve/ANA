@@ -1,7 +1,10 @@
 #include "EditorRenderer.h"
 #include "Analyzer.h"
+#include "DocumentController.h"
 #include "SourceCatalog.h"
+#include "shell/Processor.h"
 
+#include <algorithm>
 
 #include <unordered_set>
 
@@ -9,6 +12,178 @@
 
 namespace ana::offline
 {
+EditorView::EditorView(ARA::PlugIn::DocumentController* document, DocumentController& controller,
+                       ProcessingLock& processingLock)
+    : juce::ARAEditorView(document), lock(processingLock), documentController(controller),
+      worker("ANA Clip Offline Analysis",
+        [this] (const AnalysisRequest& request, const Worker::ShouldCancel& shouldCancel,
+                const Worker::ProgressCallback& onProgress)
+        {
+            return lock.withProcessingReadLock(shouldCancel, [&]
+            {
+                auto regions = collectReadableRegions();
+                auto clipRequest = request;
+                clipRequest.sourceChoices = makeSourceChoices(regions);
+                return analysePlaybackRegions(nullptr, regions, clipRequest,
+                    request.revision | (uint64_t { 1 } << 63), shouldCancel, onProgress,
+                    [this] (juce::ARAAudioSource* source) { return documentController.getClipReader(source); });
+            });
+        })
+{
+}
+
+EditorView::~EditorView()
+{
+    worker.stop();
+}
+
+void EditorView::attachStateProcessor(PluginProcessor& processor)
+{
+    stateProcessor = &processor;
+    if (initialClipState.isEmpty())
+        processor.getStateInformation(initialClipState);
+    synchroniseClipState();
+}
+
+void EditorView::detachStateProcessor()
+{
+    flushClipState(true);
+    stateProcessor = nullptr;
+}
+
+void EditorView::synchroniseClipState()
+{
+    if (stateProcessor == nullptr)
+        return;
+
+    juce::String clipId;
+    {
+        const auto readLock = lock.tryProcessingReadLock();
+        if (!readLock.isLocked())
+            return;
+        const juce::ScopedLock guard(selectionLock);
+        const auto regions = collectAnalysisRegions(getDocumentController(), {});
+        for (auto* region : regions)
+        {
+            if (!selectedRegions.empty()
+                && std::find(selectedRegions.begin(), selectedRegions.end(), region) == selectedRegions.end())
+                continue;
+            const auto* modification = region->getAudioModification();
+            if (modification == nullptr)
+                continue;
+            const auto id = juce::String::fromUTF8(modification->getPersistentID().c_str());
+            if (id.isEmpty())
+                continue;
+            if (clipId.isNotEmpty() && clipId != id)
+                return; // A shared editor must not assign one state to several clips.
+            clipId = id;
+        }
+    }
+    if (clipId.isEmpty())
+        return;
+
+    if (clipId != stateClipId || clipStateNeedsRestore)
+    {
+        const auto wasBound = stateClipId.isNotEmpty();
+        if (clipId != stateClipId)
+            flushClipState(true);
+        stateClipId = clipId;
+        auto saved = documentController.getClipState(clipId);
+        if (saved.isEmpty() && wasBound)
+            saved = initialClipState;
+        if (saved.getSize() > 0)
+            stateProcessor->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        clipStateNeedsRestore = false;
+        savedStateRevision = stateProcessor->getPersistentStateRevision();
+    }
+    else if (savedStateRevision != stateProcessor->getPersistentStateRevision())
+        flushClipState(true);
+}
+
+void EditorView::flushClipState(bool notifyHost)
+{
+    if (stateProcessor == nullptr || stateClipId.isEmpty() || clipStateNeedsRestore)
+        return;
+    juce::MemoryBlock state;
+    const auto revision = stateProcessor->getPersistentStateRevision();
+    stateProcessor->getStateInformation(state);
+    savedStateRevision = revision;
+    documentController.setClipState(stateClipId, std::move(state), notifyHost);
+}
+
+void EditorView::invalidateClipState(const juce::String& id)
+{
+    if (stateClipId == id)
+        clipStateNeedsRestore = true;
+}
+
+void EditorView::forgetClipState(const juce::String& id)
+{
+    if (stateClipId == id)
+    {
+        stateClipId.clear();
+        clipStateNeedsRestore = false;
+    }
+}
+
+void EditorView::doNotifySelection(const ARA::PlugIn::ViewSelection* selection) noexcept
+{
+    juce::ARAEditorView::doNotifySelection(selection);
+    const juce::ScopedLock guard(selectionLock);
+    selectedRegions = selection->getEffectivePlaybackRegions<juce::ARAPlaybackRegion>();
+}
+
+void EditorView::requestOfflineAnalysis(AnalysisRequest request, bool forceRefresh)
+{
+    pendingForceRefresh |= forceRefresh;
+    const auto readLock = lock.tryProcessingReadLock();
+    if (!readLock.isLocked())
+        return;
+
+    // Live can repeat selection and edit notifications without changing audio.
+    // Deduplicate by the actual ranges and only invalidate on changed samples.
+    const auto regions = collectReadableRegions();
+    std::vector<ClipRange> ranges;
+    ranges.reserve(regions.size());
+    for (const auto* region : regions)
+    {
+        const auto* source = region->getAudioModification()->getAudioSource();
+        ranges.push_back({ source, region->getStartInAudioModificationSamples(),
+            region->getEndInAudioModificationSamples(), region->getStartInPlaybackTime(),
+            region->getDurationInPlaybackTime(), source->getSampleRate() });
+    }
+    const auto sampleRevision = documentController.getClipSampleRevision();
+    if (ranges != lastClipRanges || sampleRevision != lastSampleRevision)
+    {
+        lastClipRanges = std::move(ranges);
+        lastSampleRevision = sampleRevision;
+        ++regionGeneration;
+    }
+    request.regionGeneration = regionGeneration;
+    request.sourceChoices.clear(); // Rebuilt from the audio ranges on the worker.
+    worker.request(std::move(request), std::exchange(pendingForceRefresh, false));
+}
+
+std::vector<SourceChoice> EditorView::getSourceChoices() const
+{
+    return sourceChoiceCache.get(lock, [this] { return makeSourceChoices(collectReadableRegions()); });
+}
+
+std::vector<juce::ARAPlaybackRegion*> EditorView::collectReadableRegions() const
+{
+    auto regions = collectAnalysisRegions(getDocumentController(), {});
+    const juce::ScopedLock guard(selectionLock);
+    std::erase_if(regions, [this] (auto* region)
+    {
+        const auto* modification = region->getAudioModification();
+        auto* source = modification != nullptr ? modification->getAudioSource() : nullptr;
+        return documentController.getClipReader(source) == nullptr
+            || (!selectedRegions.empty()
+                && std::find(selectedRegions.begin(), selectedRegions.end(), region) == selectedRegions.end());
+    });
+    return regions;
+}
+
 EditorRenderer::EditorRenderer(ARA::PlugIn::DocumentController* documentController,
                                ProcessingLock& processingLock)
     : juce::ARAEditorRenderer(documentController),

@@ -133,6 +133,7 @@ public:
     bool isInteractionEnabled() const { return interactionEnabled; }
     void setSquareStyle(bool enabled) { squareStyle=enabled; resized(); repaint(); }
     void setSquareRailVisible(bool visible) { squareRailVisible=visible; repaint(); }
+    bool hasSquareRail() const { return squareRailVisible || getClickingTogglesState(); }
     void resized() override { slotIndicator.layout(getLocalBounds(),squareStyle && bottomSlotVisible); }
     void setSlotIndicatorVisible(bool visible) { bottomSlotVisible=visible; resized(); repaint(); }
     void bindHostSlots(HostSlots* slots,std::function<juce::String()> id) { slotIndicator.bind(slots,std::move(id)); resized(); }

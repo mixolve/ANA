@@ -21,14 +21,14 @@ inline juce::Font makeFont()
 {
 #if JUCE_TARGET_HAS_BINARY_DATA
     static const auto typeface = juce::Typeface::createSystemTypefaceFor(
-        BinaryData::IosevkaCharonMonoMedium_ttf,
-        static_cast<size_t>(BinaryData::IosevkaCharonMonoMedium_ttfSize));
+        BinaryData::IosevkaCharonMonoBold_ttf,
+        static_cast<size_t>(BinaryData::IosevkaCharonMonoBold_ttfSize));
     if (typeface != nullptr)
         return juce::Font(juce::FontOptions(typeface).withHeight(baseFontSize))
             .withExtraKerningFactor(letterSpacing / baseFontSize);
 #endif
 
-    return juce::Font(juce::FontOptions("Iosevka Charon Mono", "Medium", baseFontSize))
+    return juce::Font(juce::FontOptions("Iosevka Charon Mono", "Bold", baseFontSize))
         .withExtraKerningFactor(letterSpacing / baseFontSize);
 }
 

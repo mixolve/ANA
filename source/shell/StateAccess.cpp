@@ -272,6 +272,12 @@ bool PluginProcessor::isSpecMapView() const noexcept
     return view != nullptr && view->load(std::memory_order_relaxed) >= 0.5f;
 }
 
+int PluginProcessor::getDisplayChoiceIndex() const noexcept
+{
+    const auto page = getAnalyzerPageState();
+    return page == ana::AnalyzerPage::spec ? int(isSpecMapView()) : static_cast<int>(page) + 1;
+}
+
 bool PluginProcessor::isCleanView() const noexcept
 {
     const auto* clean = parameters.getRawParameterValue(cleanViewParameterId);

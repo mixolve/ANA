@@ -677,8 +677,18 @@ std::shared_ptr<offline::AnalysisResult> analysePlaybackRegions(
     const offline::AnalysisRequest& request,
     const uint64_t analysisRevision,
     const std::function<bool()>& shouldCancel,
-    const std::function<void(float)>& onProgress)
+    const std::function<void(float)>& onProgress,
+    const AraReaderLookup& araReaderLookup)
 {
+    const auto getReader = [&araReaderLookup] (juce::ARAAudioSource* source,
+                                             std::unique_ptr<juce::ARAAudioSourceReader>& ownedReader)
+        -> juce::AudioFormatReader*
+    {
+        if (araReaderLookup)
+            return araReaderLookup(source);
+        ownedReader = std::make_unique<juce::ARAAudioSourceReader>(source);
+        return ownedReader.get();
+    };
     const auto columnCount = std::max<size_t>(1, request.columnCount);
     const auto sourceChoices = ! request.useHostTakeChoices && request.sourceChoices.empty()
         ? makeSourceChoices(playbackRegions)
@@ -808,7 +818,10 @@ std::shared_ptr<offline::AnalysisResult> analysePlaybackRegions(
 
         resetSegmentStreams(*result, includeSpec && specMapWriter == nullptr, includeCorr);
 
-        juce::ARAAudioSourceReader reader(audioSource);
+        std::unique_ptr<juce::ARAAudioSourceReader> ownedReader;
+        auto* reader = getReader(audioSource, ownedReader);
+        if (reader == nullptr)
+            return {};
         dsp::LinkwitzRileyCrossover crossover;
         scop::SlopeCompensator slopeCompensator;
         if (includeScop)
@@ -828,9 +841,8 @@ std::shared_ptr<offline::AnalysisResult> analysePlaybackRegions(
 
         if (specMapWriter != nullptr && playbackDuration > 0.0)
         {
-            juce::ARAAudioSourceReader mapReader(audioSource);
             if (! analyseMapSourceSegmentDirect(
-                    *result, mapReader, sourceStart, sourceEnd,
+                    *result, *reader, sourceStart, sourceEnd,
                     playbackStart, playbackStart + playbackDuration,
                     1.0, *specMapWriter,
                     [requestedSourceStart, playbackStart, sourceSamplesPerPlaybackSecond] (const double sourceSample)
@@ -857,7 +869,7 @@ std::shared_ptr<offline::AnalysisResult> analysePlaybackRegions(
         }
 
         const auto analysisRate = analysisSampleRate(*result, sourceRate);
-        if (! readSourceBlocks(reader, sourceStart, sourceEnd, 1.0f, analysisRate,
+        if (! readSourceBlocks(*reader, sourceStart, sourceEnd, 1.0f, analysisRate,
                 [&] (juce::AudioBuffer<float>& buffer, const double position, const double sourceIncrement)
                 {
                     processBlock(*result, buffer, analysisRate,
@@ -923,10 +935,13 @@ std::shared_ptr<offline::AnalysisResult> analysePlaybackRegions(
                 continue;
             }
 
-            juce::ARAAudioSourceReader reader(audioSource);
+            std::unique_ptr<juce::ARAAudioSourceReader> ownedReader;
+            auto* reader = getReader(audioSource, ownedReader);
+            if (reader == nullptr)
+                return {};
             resetSegmentStreams(*result, false, true);
             const auto analysisRate = analysisSampleRate(*result, sourceRate);
-            if (! readSourceBlocks(reader, sourceStart, sourceEnd, 1.0f, analysisRate,
+            if (! readSourceBlocks(*reader, sourceStart, sourceEnd, 1.0f, analysisRate,
                     [&] (juce::AudioBuffer<float>& buffer, double, double)
                     {
                         processBlock(*result, buffer, analysisRate, false, true, false, lvlsConfig);

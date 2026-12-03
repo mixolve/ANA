@@ -165,7 +165,7 @@ void ControlButton::paintButton(juce::Graphics& graphics,
             }
         }
         auto textArea=ana::ui::square::textBounds(bounds,hasRail);
-        if(bottomSlotVisible) textArea.removeFromBottom(14);
+        if(bottomSlotVisible || getProperties().contains("dockBadge")) textArea.removeFromBottom(14);
         const auto hovered=(isEnabled() && interactionEnabled) && !ana::ui::square::hoverBlocked()
             && ana::ui::square::pointerOver(*this,bounds);
         const auto now=juce::Time::getMillisecondCounterHiRes();
@@ -178,7 +178,8 @@ void ControlButton::paintButton(juce::Graphics& graphics,
         }
         ana::ui::square::paintTextButton(graphics,textArea,
             hovered && now>=squareHoverAt,
-            (isEnabled() && interactionEnabled) && clickHeld,(isEnabled() && interactionEnabled));
+            bool(getProperties()["arrangementDragging"]) || ((isEnabled() && interactionEnabled) && clickHeld),
+            (isEnabled() && interactionEnabled));
         const auto caption=hovered && now>=squareHoverAt && valueTextProvider!=nullptr
             ? valueTextProvider() : getButtonText();
         // L TO R uses the normal 22px font, on a single line, with the full
@@ -187,6 +188,8 @@ void ControlButton::paintButton(juce::Graphics& graphics,
             ? juce::Rectangle<int>(bounds.getX(), textArea.getY(), bounds.getWidth(), textArea.getHeight())
             : textArea;
         if(ana::ui::square::drawCaption(graphics,caption,captionBounds))
+            ana::ui::scheduleMarqueeRepaint(*this,marqueePending);
+        if(ana::ui::square::paintDockBadge(graphics,*this,isEnabled() && interactionEnabled))
             ana::ui::scheduleMarqueeRepaint(*this,marqueePending);
         return;
     }

@@ -84,6 +84,68 @@ inline void paintTextButton(juce::Graphics& g, juce::Rectangle<int> bounds,
     g.setColour(enabled && hovering && !pressed ? white : background);
 }
 
+inline bool drawEmbeddedButtonText(juce::Graphics& g,const juce::String& text,juce::Rectangle<int> bounds, juce::Colour colour)
+{
+    const auto zone = bounds.reduced(1).toFloat();
+    if (zone.isEmpty()) return false;
+    g.setColour(colour);
+    juce::GlyphArrangement glyphs;
+    glyphs.addLineOfText(makeFont(), text.trim(), 0.0f, 0.0f);
+    juce::Path ink;
+    glyphs.createPath(ink);
+    const auto shape = ink.getBounds();
+    if (!shape.isEmpty())
+    {
+        juce::GlyphArrangement reference;
+        reference.addLineOfText(makeFont(), "H", 0.0f, 0.0f);
+        juce::Path capInk;
+        reference.createPath(capInk);
+        const auto cap = capInk.getBounds();
+        if (cap.isEmpty()) return false;
+        const auto scale = zone.getHeight() / cap.getHeight();
+        const auto width = shape.getWidth() * scale;
+        const auto overflow = width > zone.getWidth();
+        const auto period = width + 8.0f;
+        const auto offset = overflow ? float(std::fmod(juce::Time::getMillisecondCounterHiRes() * 0.024, double(period))) : 0.0f;
+        const auto x = overflow ? zone.getX() - offset : zone.getCentreX() - width * 0.5f;
+        const auto y = zone.getCentreY() - cap.getCentreY() * scale;
+        const juce::Graphics::ScopedSaveState saved(g);
+        g.reduceClipRegion(bounds.reduced(1));
+        g.fillPath(ink, juce::AffineTransform::scale(scale).translated(x - shape.getX() * scale, y));
+        if (overflow)
+        {
+            g.fillPath(ink, juce::AffineTransform::scale(scale).translated(x + period - shape.getX() * scale, y));
+            return true;
+        }
+    }
+    return false;
+}
+
+inline juce::Rectangle<int> footerBounds(juce::Rectangle<int> bounds)
+{
+    return bounds.reduced(edgeInset - 1).removeFromBottom(indicatorSize + 1);
+}
+
+inline bool pointerOver(const juce::Component& component, juce::Rectangle<int> bounds);
+
+inline bool paintDockBadge(juce::Graphics& g, juce::Component& component, bool enabled)
+{
+    const auto& properties = component.getProperties();
+    const auto badge = properties["dockBadge"].toString();
+    if (badge.isEmpty())
+        return false;
+    auto footer = footerBounds(component.getLocalBounds());
+    const auto hovered = pointerOver(component, footer);
+    if (!hovered)
+        footer.setWidth(footer.getWidth() / 2 - innerGap / 2);
+    g.setColour(enabled ? light : disabled);
+    g.fillRect(footer);
+    g.setColour(background);
+    const auto font = makeFont().withHeight(12.0f);
+    g.setFont(font);
+    return drawLoopingText(g, hovered ? properties["dockBadgeTitle"].toString() : badge, footer, font);
+}
+
 inline juce::Rectangle<int> marker(juce::Rectangle<int> bounds, double position)
 {
     const auto track = rail(bounds);
@@ -119,11 +181,11 @@ class Drag final
 {
 public:
     ~Drag() { end(false); }
-    void begin(juce::Slider& slider, int count, double unitStep = 0.0)
+    void begin(juce::Slider& slider, int count, double unitStep = 0.0, double scale = 1.0)
     {
         end(false); target = &slider; choices = count;
         position = ValueRange::rangePosition(slider);
-        dragUnitStep = unitStep; startValue = slider.getValue(); unitTravel = 0.0;
+        dragUnitStep = unitStep; dragScale = scale; startValue = slider.getValue(); unitTravel = 0.0;
         distance = 0.0; axis = 0; moved = false;
     }
     bool active() const { return target != nullptr; }
@@ -140,7 +202,7 @@ public:
         }
         const auto next = axis == 1 ? double(offset.x) : -double(offset.y);
         const auto previousDistance = distance;
-        const auto increment = (next - distance) * (event.mods.isShiftDown() ? 0.1 : 1.0)
+        const auto increment = (next - distance) * dragScale * (event.mods.isShiftDown() ? 0.1 : 1.0)
             / (2.0 * juce::jmax(1, travel));
         distance = next;
         if (!moved)
@@ -204,6 +266,7 @@ private:
     std::unique_ptr<juce::Slider::ScopedDragNotification> gesture;
     double position = 0.0, distance = 0.0;
     double dragUnitStep = 0.0, startValue = 0.0, unitTravel = 0.0;
+    double dragScale = 1.0;
     int axis = 0, choices = 0;
     bool moved = false, unbounded = false, hoverLock=false;
     juce::Component::SafePointer<juce::Component> dragComponent;

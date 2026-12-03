@@ -40,6 +40,12 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
 {
     juce::ScopedNoDenormals noDenormals;
     processBlockForARA(buffer, isRealtime(), getPlayHead());
+    for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
+        if (buffer.getMagnitude(channel, 0, buffer.getNumSamples()) >= 1.0f)
+        {
+            dockClipCount.fetch_add(1, std::memory_order_relaxed);
+            break;
+        }
     const auto offline = isOfflineMode();
     if (processingOffline != offline)
     {

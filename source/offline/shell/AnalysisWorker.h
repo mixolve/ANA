@@ -32,7 +32,11 @@ public:
 
     std::shared_ptr<const AnalysisResult> getAnalysisResult() const;
     // -1 means the latest build failed; 0..99 is running, 100 is complete/idle.
-    int getProgress() const noexcept { return progress.load(std::memory_order_acquire); }
+    int getProgress() const noexcept
+    {
+        const auto value = progress.load(std::memory_order_acquire);
+        return value == 0 && retryingAfterError.load(std::memory_order_relaxed) ? -1 : value;
+    }
 
 private:
     void run() override;
@@ -53,6 +57,7 @@ private:
     double retryNotBeforeMilliseconds = 0.0;
     std::atomic<uint64_t> latestRevision { 0 };
     std::atomic<int> progress { 100 };
+    std::atomic<bool> retryingAfterError { false };
     std::atomic<bool> stopped { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Worker)

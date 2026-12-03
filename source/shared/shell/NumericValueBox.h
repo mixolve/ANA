@@ -38,6 +38,8 @@ public:
         return copy;
     }
     void setSlotIndicatorVisible(bool visible) { bottomSlotVisible=visible; resized(); repaint(); }
+    void setSquareFooterVisible(bool visible) { squareFooterVisible = visible; resized(); repaint(); }
+    void setSquareDragScale(double scale) { squareDragScale = scale; }
     void setDiscreteChoiceCount(int count) { choiceCount=count; resized(); repaint(); }
     void setDragUnitStep(double step) { dragUnitStep = step; }
     std::function<void()> onInteractionBegin;
@@ -126,7 +128,7 @@ public:
             if(event.mods.isCtrlDown() && event.mods.isShiftDown())
             { if(onResetRequested) onResetRequested(); return; }
             pressed=true;
-            if(numeric || choiceCount>1) squareDrag.begin(target,choiceCount,dragUnitStep);
+            if(numeric || choiceCount>1) squareDrag.begin(target,choiceCount,dragUnitStep,squareDragScale);
             repaint(); return;
         }
         if(canAdjust() && event.mods.isCtrlDown()
@@ -310,10 +312,12 @@ private:
     }
     SlotIndicator slotIndicator;
     bool bottomSlotVisible=true;
+    bool squareFooterVisible=false;
+    double squareDragScale=1.0;
     juce::Rectangle<int> squareCaptionBounds() const
     {
         auto text=ana::ui::square::textBounds(getLocalBounds(),numeric || choiceCount>1);
-        if(bottomSlotVisible) text.removeFromBottom(14);
+        if(bottomSlotVisible || squareFooterVisible || getProperties().contains("dockBadge")) text.removeFromBottom(14);
         return text;
     }
     void paintSquare(juce::Graphics& g)
@@ -337,8 +341,11 @@ private:
         }
         const auto textArea=squareCaptionBounds();
         const auto showValue=valueVisible && (!ana::ui::square::hoverBlocked() || interacting || editor!=nullptr);
+        const bool arranging = bool(getProperties()["arrangementDragging"])
+            || (getParentComponent() != nullptr && bool(getParentComponent()->getProperties()["arrangementDragging"]));
         ana::ui::square::paintTextButton(g,textArea,enabled && showValue,
-            enabled && (pressed || editor!=nullptr),enabled);
+            arranging || (enabled && (pressed || editor!=nullptr)),enabled);
+        if(ana::ui::square::paintDockBadge(g,*this,enabled)) ana::ui::scheduleMarqueeRepaint(*this,marqueePending);
         if(editor) return;
         const auto value=displayTextProvider?displayTextProvider():target.getTextFromValue(target.getValue());
         const auto binary=choiceCount==2 && (value.equalsIgnoreCase("ON") || value.equalsIgnoreCase("OFF"));

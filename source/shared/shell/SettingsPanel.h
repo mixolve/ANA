@@ -3,6 +3,7 @@
 #include "Controls.h"
 #include "ParameterControl.h"
 #include "SettingsSections.h"
+#include "SettingsSectionNames.h"
 #include "SettingsViewport.h"
 #include "SlotsPanel.h"
 #include "shell/OscPanel.h"
@@ -68,6 +69,7 @@ private:
     void changeCrossoverCount(int delta);
     void constrainFrequency(size_t crossoverIndex);
     void refreshVisibilityLayout();
+    int getCorrSettingsMode() const noexcept;
     juce::Identifier moduleCollapseKey() const;
 
     PluginProcessor& processor;
@@ -80,6 +82,8 @@ private:
     ParameterControl compensationControl;
     ParameterControl modeControl;
     ParameterControl displayControl;
+    ParameterControl corrModeControl;
+    int laidOutCorrMode = -1;
     ParameterControl screensaverControl;
     ParameterControl dockCountControl;
     AnimationSettingsPanel* animationContent=nullptr;
@@ -107,7 +111,7 @@ private:
         void mouseUp(const juce::MouseEvent&) override;
         std::function<void(int)> onToggle;
         juce::Rectangle<int> unitHeader, moduleHeader, unitFrame, moduleFrame, mainHeader, mainFrame, animationHeader, animationFrame, snapshotsHeader, snapshotsFrame, oscHeader, oscFrame, slotsHeader, slotsFrame;
-        std::array<juce::Rectangle<int>,7> innerFrames, innerHeaders;
+        std::array<juce::Rectangle<int>, ana::settings_detail::sectionKeys.size()> innerFrames, innerHeaders;
         int hovered=0, pressed=0, hoverGeneration=0;
         bool hoverReady=false;
         juce::Component::SafePointer<ControlButton> disabledMarkTarget;

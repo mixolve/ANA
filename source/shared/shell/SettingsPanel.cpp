@@ -12,6 +12,7 @@
 #include <utility>
 
 using ana::settings_detail::sectionKeys;
+using ana::settings_detail::isModuleCollapsed;
 
 namespace
 {
@@ -34,10 +35,16 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
       displayControl(processorRef.getParameters(), PluginProcessor::displayChoiceParameterId,
                      "DISPLAY", [] (double value)
                      {
-                         constexpr std::array<const char*, 7> names {
-                             "SPEC FREQ", "SPEC\nMAP", "CORR SIGNED", "CORR PHASE", "CORR FREQ", "LVLS", "SCOP" };
-                         return juce::String(names[static_cast<size_t>(juce::jlimit(0, 6, juce::roundToInt(value)))]);
+                         constexpr std::array<const char*, 5> names {
+                             "SPEC FREQ", "SPEC\nMAP", "CORR", "LVLS", "SCOP" };
+                         return juce::String(names[static_cast<size_t>(juce::jlimit(0, 4, juce::roundToInt(value)))]);
                      }),
+      corrModeControl(processorRef.getParameters(), PluginProcessor::corrModeParameterId,
+                      "MODE", [] (double value)
+                      {
+                          constexpr std::array<const char*, 3> names { "PHASE", "FREQ", "SIGNED" };
+                          return juce::String(names[static_cast<size_t>(juce::jlimit(0, 2, juce::roundToInt(value)))]);
+                      }),
       screensaverControl(processorRef.getParameters(),PluginProcessor::screensaverParameterId,"SCREEN\nSAVER",[](double v) { return v>=0.5?juce::String("ON"):juce::String("OFF"); }),
       dockCountControl(processorRef.getParameters(),PluginProcessor::dockCountParameterId,"DOCK\nCOUNT",[](double value) { return juce::String(juce::roundToInt(value)); }),
       oscPanel(processorRef),
@@ -65,8 +72,11 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
             :section==11?juce::Identifier("ana.settings.unit.osc.collapsed")
             :section==12?juce::Identifier("ana.settings.unit.slots.collapsed")
             :section==2?juce::Identifier("ana.settings.module.collapsed")
-            :juce::Identifier("ana.settings.module."+juce::String(sectionKeys[static_cast<size_t>(section-3)])+".collapsed");
-        state.setProperty(key,!bool(state.getProperty(key,(section>=3 && section<=9)||section==11||section==12||section==14)),nullptr);
+            :ana::settings_detail::moduleCollapseKey(sectionKeys[static_cast<size_t>(section-3)]);
+        const bool moduleHeader = section >= 3 && section < 3 + static_cast<int>(sectionKeys.size());
+        const bool collapsed = moduleHeader ? isModuleCollapsed(state, sectionKeys[static_cast<size_t>(section-3)])
+            : bool(state.getProperty(key, section==11 || section==12 || section==14));
+        state.setProperty(key,!collapsed,nullptr);
         resized(); settingsContent.repaint();
     };
     settingsViewport.getProperties().set("emptyEditorBackground", true);
@@ -123,6 +133,7 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
     oscPanel.onTextEditingChanged=[this](bool editing) { if(onTextEditingChanged) onTextEditingChanged(editing); };
     settingsContent.addAndMakeVisible(modeControl);
     settingsContent.addAndMakeVisible(displayControl);
+    settingsContent.addAndMakeVisible(corrModeControl);
     modeControl.setFixedBinding(true);
     displayControl.setFixedBinding(true);
     modeControl.onValueChanged = [this]
@@ -134,7 +145,7 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
     displayControl.onUserChoiceChanged = [this]
     {
         if (syncingDisplayChoice) return;
-        const int index = juce::jlimit(0, 6, juce::roundToInt(displayControl.getSlider().getValue()));
+        const int index = juce::jlimit(0, 4, juce::roundToInt(displayControl.getSlider().getValue()));
         pendingDisplayChoice = index;
         // A mode change may close the choice popup, so finish its click first.
         juce::MessageManager::callAsync([safe = juce::Component::SafePointer<SettingsPanel>(this), index]
@@ -442,6 +453,7 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
             onChoiceRequested(control);
     };
     displayControl.onChoiceRequested = requestChoice;
+    corrModeControl.onChoiceRequested = requestChoice;
     specSettings.monitorModeControl.onChoiceRequested = requestChoice;
     specMapSettings.monitorModeControl.onChoiceRequested = requestChoice;
     scopSettings.overallMonitorControl.onChoiceRequested = requestChoice;
@@ -668,8 +680,8 @@ void SettingsPanel::timerCallback()
         +juce::String(int(bool(state.getProperty("ana.settings.unit.slots.collapsed",true))))
         +juce::String(int(bool(state.getProperty("ana.settings.module.collapsed",false))));
     for(auto* name:sectionKeys)
-        signature+=juce::String(int(bool(state.getProperty(juce::Identifier("ana.settings.module."+juce::String(name)+".collapsed"),true))));
-    if(signature!=collapseSignature) resized();
+        signature+=juce::String(int(isModuleCollapsed(state, name)));
+    if(signature!=collapseSignature || getCorrSettingsMode()!=laidOutCorrMode) resized();
     // Child controls invalidate themselves; repainting the whole tree would
     // redraw every slot even when only one control changes.
 }
@@ -717,29 +729,13 @@ void SettingsPanel::refreshExternalState()
     scopSettings.linkedNormalizeButton.setToggleState(processor.isScopLinkedNormalized(),juce::dontSendNotification);
     const bool realtime = !processor.isOfflineMode();
     modeControl.setInteractionEnabled(processor.isOfflineAvailable(), true);
-    // DISPLAY mirrors the authoritative module, SPEC view and CORR mode parameters.
-    int displayIndex = 0;
-    switch (processor.getAnalyzerPageState())
-    {
-        case ana::AnalyzerPage::spec:
-            displayIndex = processor.isSpecMapView() ? 1 : 0;
-            break;
-        case ana::AnalyzerPage::corr:
-        {
-            const auto mode = processor.getRawParameterValue(PluginProcessor::corrModeParameterId);
-            const int value = mode != nullptr ? juce::roundToInt(mode->load(std::memory_order_relaxed)) : 0;
-            displayIndex = value == 2 ? 2 : value == 1 ? 4 : 3;
-            break;
-        }
-        case ana::AnalyzerPage::lvls: displayIndex = 5; break;
-        case ana::AnalyzerPage::scop: displayIndex = 6; break;
-    }
+    const auto displayIndex = processor.getDisplayChoiceIndex();
     if (pendingDisplayChoice < 0 && !displayControl.isDiscreteGestureActive())
         if (auto* parameter = processor.getParameters().getParameter(PluginProcessor::displayChoiceParameterId))
             if (juce::roundToInt(displayControl.getSlider().getValue()) != displayIndex)
             {
                 const juce::ScopedValueSetter<bool> guard(syncingDisplayChoice, true);
-                parameter->setValue(parameter->convertTo0to1(static_cast<float>(displayIndex)));
+                parameter->setValueNotifyingHost(parameter->convertTo0to1(static_cast<float>(displayIndex)));
             }
 
     scopSettings.overallMonitorControl.setInteractionEnabled(processor.isScopFullSourceView(), true);

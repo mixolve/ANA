@@ -52,25 +52,29 @@ void PluginEditor::resized()
     }
 
     const auto layoutBounds = svgLayoutActive ? svgLayoutBounds : getLocalBounds();
-    auto area = layoutBounds.reduced(ana::ui::gap.pixels());
+    const auto area = layoutBounds.reduced(ana::ui::gap.pixels());
+    const auto topRowY = area.getY();
+    auto scopBounds = area;
+    scopBounds.setTop(topRowY - ana::ui::gap.pixels());
+    scopBounds.setBottom(getHeight());
     const bool showTake=audioProcessor.isOfflineMode() && !audioProcessor.isOfflineMonitorLocation();
     const int updateWidth=ana::ui::controlHeight;
     const int overlayWidth=showTake?takeButton.getPreferredWidth()+ana::ui::gap.pixels():0;
     for(auto* view:std::array<juce::Component*,4>{ &scopDisplay,&specDisplay,&corrDisplay,&lvlsDisplay })
     {
+        const auto viewTop = view == &scopDisplay ? scopBounds.getY() : area.getY();
         view->getProperties().set("topRightOverlayWidth",overlayWidth);
         view->getProperties().set("topLeftOverlayWidth",updateWidth+2*ana::ui::gap.pixels());
-        view->getProperties().set("topLeftOverlayBottom",2*ana::ui::gap.pixels()+updateWidth-(view==&scopDisplay?0:ana::ui::gap.pixels()));
+        view->getProperties().set("topLeftOverlayBottom", topRowY + updateWidth - viewTop);
     }
     for(auto* control:std::array<juce::Component*,3>{ &clearButton,&freezeButton,&fullSourceButton })
     { control->setVisible(false); control->setBounds({}); }
     updateButton.setVisible(true);
-    updateButton.setBounds(layoutBounds.getX()+2*ana::ui::gap.pixels(),layoutBounds.getY()+2*ana::ui::gap.pixels(),updateWidth,updateWidth);
+    updateButton.setBounds(layoutBounds.getX() + 2 * ana::ui::gap.pixels(), topRowY, updateWidth, updateWidth);
     takeButton.setVisible(showTake);
-    takeButton.setBounds(showTake?juce::Rectangle<int>(area.getRight()-ana::scop::bandZoomSliderWidth-ana::ui::gap.pixels()-takeButton.getPreferredWidth(),updateButton.getY(),takeButton.getPreferredWidth(),ana::ui::controlHeight):juce::Rectangle<int>());
-    auto scopBounds = area;
-    scopBounds.setTop(scopBounds.getY() - ana::ui::gap.pixels());
-    scopBounds.setBottom(getHeight());
+    takeButton.setBounds(showTake ? juce::Rectangle<int>(
+        area.getRight() - ana::scop::bandZoomSliderWidth - ana::ui::gap.pixels() - takeButton.getPreferredWidth(),
+        topRowY, takeButton.getPreferredWidth(), ana::ui::controlHeight) : juce::Rectangle<int>());
     scopDisplay.setBounds(scopBounds);
     specDisplay.setBounds(area);
     corrDisplay.setBounds(area);

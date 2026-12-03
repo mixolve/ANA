@@ -14,8 +14,59 @@
 #include <set>
 #include <vector>
 
+class PluginProcessor;
+
 namespace ana::offline
 {
+class DocumentController;
+
+class EditorView final : public juce::ARAEditorView
+{
+public:
+    EditorView(ARA::PlugIn::DocumentController*, DocumentController&, ProcessingLock&);
+    ~EditorView() override;
+
+    void requestOfflineAnalysis(AnalysisRequest request, bool forceRefresh);
+    void cancelAnalysis() { worker.cancel(); }
+    auto getAnalysisResult() const { return worker.getAnalysisResult(); }
+    int getAnalysisProgress() const noexcept { return worker.getProgress(); }
+    std::vector<SourceChoice> getSourceChoices() const;
+    void attachStateProcessor(PluginProcessor&);
+    void detachStateProcessor();
+    void synchroniseClipState();
+    void flushClipState(bool notifyHost);
+    void invalidateClipState(const juce::String& id);
+    void forgetClipState(const juce::String& id);
+
+private:
+    struct ClipRange
+    {
+        const juce::ARAAudioSource* source;
+        juce::int64 startSample, endSample;
+        double playbackStart, playbackDuration, sampleRate;
+        bool operator==(const ClipRange&) const = default;
+    };
+
+    void doNotifySelection(const ARA::PlugIn::ViewSelection*) noexcept override;
+    std::vector<juce::ARAPlaybackRegion*> collectReadableRegions() const;
+
+    ProcessingLock& lock;
+    DocumentController& documentController;
+    mutable juce::CriticalSection selectionLock;
+    std::vector<juce::ARAPlaybackRegion*> selectedRegions;
+    mutable SourceChoiceCache sourceChoiceCache;
+    std::vector<ClipRange> lastClipRanges;
+    uint64_t lastSampleRevision = 0;
+    uint64_t regionGeneration = 0;
+    bool pendingForceRefresh = false;
+    Worker worker;
+    PluginProcessor* stateProcessor = nullptr;
+    juce::String stateClipId;
+    juce::MemoryBlock initialClipState;
+    uint64_t savedStateRevision = 0;
+    bool clipStateNeedsRestore = false;
+};
+
 class EditorRenderer final : public juce::ARAEditorRenderer,
                              private juce::ARARegionSequence::Listener
 {

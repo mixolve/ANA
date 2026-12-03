@@ -85,7 +85,11 @@ void PluginProcessor::parameterValueChanged(int index, float value)
     if (! restoringState.load(std::memory_order_acquire))
     {
         if (index == displayChoiceIndex)
-            pendingDisplaySelection.store(juce::roundToInt(value * 6.0f));
+        {
+            const auto display = juce::roundToInt(value * 4.0f);
+            if (display != getDisplayChoiceIndex())
+                pendingDisplaySelection.store(display);
+        }
         if (index == corrModeIndex)
         {
             // Host automation bypasses setCorrMode(): reset immediately, but
@@ -112,7 +116,11 @@ void PluginProcessor::parameterGestureChanged(int index,bool active)
 
 void PluginProcessor::notifyHostOfStateChange()
 {
-    if (! restoringState.load(std::memory_order_acquire)) triggerAsyncUpdate();
+    if (!restoringState.load(std::memory_order_acquire))
+    {
+        persistentStateRevision.fetch_add(1, std::memory_order_relaxed);
+        triggerAsyncUpdate();
+    }
 }
 
 void PluginProcessor::handleAsyncUpdate()
@@ -146,8 +154,7 @@ void PluginProcessor::handleAsyncUpdate()
     {
         const auto set=[this](const char* id,int plain) { if(auto* p=parameters.getParameter(id)) p->setValueNotifyingHost(p->convertTo0to1(float(plain))); };
         if(display<2) { set(specViewParameterId,display); set(moduleParameterId,0); }
-        else if(display<5) { set(corrModeParameterId,display==2?2:display==3?0:1); set(moduleParameterId,1); }
-        else set(moduleParameterId,display==5?2:3);
+        else set(moduleParameterId,display-1);
     }
     auto details = juce::AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true);
 #if JucePlugin_Build_AU
@@ -325,6 +332,10 @@ void PluginProcessor::setStateInformation(const void* data, const int sizeInByte
             cancelPendingUpdate(); pendingDisplaySelection.store(-1); pendingOfflineControls.store(0); pendingScopActions.store(0); pendingCorrModeUpdate.store(false);
             parameters.state.removeListener(this);
             parameters.replaceState(savedState);
+            // The stored module and SPEC view are authoritative. Rebuild DISPLAY
+            // so projects with the old seven choices keep the same page.
+            auto* display = parameters.getParameter(displayChoiceParameterId);
+            display->setValueNotifyingHost(display->convertTo0to1(static_cast<float>(getDisplayChoiceIndex())));
             parameters.getParameter(scopClearParameterId)->setValueNotifyingHost(0.0f);
             parameters.getParameter(cleanViewParameterId)->setValueNotifyingHost(0.0f);
             if (const auto* mode = getRawParameterValue(corrModeParameterId))

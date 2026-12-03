@@ -12,6 +12,7 @@
 
 using ana::settings_detail::sectionKeys;
 using ana::settings_detail::sectionTitles;
+using ana::settings_detail::isModuleCollapsed;
 
 void SettingsPanel::BlockContent::paint(juce::Graphics& g)
 {
@@ -148,6 +149,12 @@ void SettingsPanel::BlockContent::mouseUp(const juce::MouseEvent& e)
     pressed=0;
 }
 
+int SettingsPanel::getCorrSettingsMode() const noexcept
+{
+    const auto* mode = processor.getRawParameterValue(PluginProcessor::corrModeParameterId);
+    return mode != nullptr ? juce::roundToInt(mode->load(std::memory_order_relaxed)) : 0;
+}
+
 void SettingsPanel::resized()
 {
     using namespace ana::ui::square;
@@ -165,7 +172,8 @@ void SettingsPanel::resized()
     const bool moduleClosed=bool(state.getProperty("ana.settings.module.collapsed",false));
     collapseSignature=juce::String(int(unitClosed))+juce::String(int(mainClosed))+juce::String(int(animationClosed))+juce::String(int(snapshotsClosed))+juce::String(int(oscClosed))+juce::String(int(slotsClosed))+juce::String(int(moduleClosed));
     const auto& names = sectionKeys;
-    for(auto* name:names) collapseSignature+=juce::String(int(bool(state.getProperty(juce::Identifier("ana.settings.module."+juce::String(name)+".collapsed"),true))));
+    for(auto* name:names) collapseSignature+=juce::String(int(isModuleCollapsed(state, name)));
+    laidOutCorrMode = getCorrSettingsMode();
     settingsContent.innerFrames={}; settingsContent.innerHeaders={};
     constexpr int inset=10, headerHeight=22;
     const int frameWidth=contentWidth+4*inset;
@@ -280,13 +288,13 @@ void SettingsPanel::resized()
         settingsContent.innerFrames[static_cast<size_t>(index)]={header.getX(),header.getY(),header.getWidth(),end-header.getY()};
         y=end+spacing; column=0; bottom=juce::jmax(bottom,end);
     };
-    const auto closed=[&](int index) { return bool(state.getProperty(juce::Identifier("ana.settings.module."+juce::String(names[static_cast<size_t>(index)])+".collapsed"),true)); };
-    for(int section=0;section<7;++section)
+    const auto closed=[&](int index) { return isModuleCollapsed(state, names[static_cast<size_t>(index)]); };
+    for(int section=0;section<static_cast<int>(names.size());++section)
     {
     currentSection=section;
     beginInner(section);
     if(closed(section)) { endInner(section,true); continue; }
-    if(section==5)
+    if(section==3)
     {
         group({ &lvlsSettings.rmsWindowControl,&lvlsSettings.peakHoldControl,
             &lvlsSettings.readoutIntervalControl,
@@ -325,10 +333,10 @@ void SettingsPanel::resized()
             &spec.horizontalReadoutsButton,&spec.verticalReadoutsButton });
         footer({ &spec.cursorNotesButton });
     }
-    else if(section>=2 && section<=4)
+    else if(section==2)
     {
-        auto& corr=section==2 ? corrSignedSettings : section==3 ? corrSettings : corrFreqSettings;
-        group({ &corr.frequencyScaleControl,&corr.fftSizeControl,&corr.fftOverlapControl,
+        auto& corr = laidOutCorrMode == 2 ? corrSignedSettings : laidOutCorrMode == 1 ? corrFreqSettings : corrSettings;
+        group({ &corrModeControl,&corr.frequencyScaleControl,&corr.fftSizeControl,&corr.fftOverlapControl,
             &corr.averageTimeControl,&corr.smoothingControl });
         group({ &corr.filledDisplayButton,&corr.secondGraphButton,
             &corr.firstGraphTypeControl,&corr.firstGraphColourControl,

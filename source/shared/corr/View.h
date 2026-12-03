@@ -53,6 +53,7 @@ private:
     std::vector<float> secondaryCorr;
     uint64_t displayedRevision = 0;
     bool displayedOffline = false;
+    int displayedMode = -1;
     bool synchronisingRanges = false;
     juce::Point<float> cursorPosition;
     bool cursorInside = false;

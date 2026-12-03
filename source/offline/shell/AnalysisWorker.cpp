@@ -33,10 +33,10 @@ void Worker::request(AnalysisRequest request, const bool forceRefresh)
     if (stopped.load(std::memory_order_acquire))
         return;
 
-    if (! forceRefresh
-        && latestSettings.revision != 0
-        && latestSettings.hasSameSettings(request)
-        && (progress.load(std::memory_order_relaxed) != -1
+    const auto sameRequest = latestSettings.revision != 0 && latestSettings.hasSameSettings(request);
+    const auto previousProgress = progress.load(std::memory_order_relaxed);
+    if (!forceRefresh && sameRequest
+        && (previousProgress != -1
             || juce::Time::getMillisecondCounterHiRes() < retryNotBeforeMilliseconds))
         return;
 
@@ -65,6 +65,7 @@ void Worker::request(AnalysisRequest request, const bool forceRefresh)
     request.revision = latestRevision.fetch_add(1, std::memory_order_relaxed) + 1;
     latestSettings = std::move(request);
     pendingRequest = latestSettings;
+    retryingAfterError.store(!forceRefresh && sameRequest && previousProgress < 0, std::memory_order_relaxed);
     progress.store(0, std::memory_order_release);
     notify();
 }
@@ -92,6 +93,7 @@ void Worker::rescheduleLatest(const uint64_t regionGeneration)
     latestSettings.regionGeneration = regionGeneration;
     latestSettings.revision = latestRevision.fetch_add(1, std::memory_order_relaxed) + 1;
     pendingRequest = latestSettings;
+    retryingAfterError.store(false, std::memory_order_relaxed);
     progress.store(0, std::memory_order_release);
     notify();
 }

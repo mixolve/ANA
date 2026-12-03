@@ -185,40 +185,42 @@ void drawSpec(const PluginProcessor& processor, juce::Graphics& graphics,
     if (shouldFill && ! aliasedPoints.empty())
     {
         const auto baselineY = juce::roundToInt(fillBaseline);
-        graphics.setColour(fillColour);
-
-        const auto fillColumn = [&graphics, baselineY] (const int x, const int y)
+        juce::Path steppedFill;
+        const auto appendColumn = [&steppedFill, baselineY] (const int x, const int y)
         {
-            const auto top = std::min(y, baselineY);
-            const auto bottom = std::max(y, baselineY);
-            if (top < baselineY)
-                graphics.fillRect(x, top, 1, bottom - top);
+            const auto top = static_cast<float>(std::min(y, baselineY));
+            const auto left = static_cast<float>(x);
+            if (steppedFill.isEmpty())
+                steppedFill.startNewSubPath(left, top);
+            else
+                steppedFill.lineTo(left, top);
+            steppedFill.lineTo(left + 1.0f, top);
         };
 
-        fillColumn(aliasedPoints.front().x, aliasedPoints.front().y);
+        appendColumn(aliasedPoints.front().x, aliasedPoints.front().y);
         for (size_t index = 1; index < aliasedPoints.size(); ++index)
         {
             const auto from = aliasedPoints[index - 1];
             const auto to = aliasedPoints[index];
             const auto xDistance = to.x - from.x;
 
-            if (xDistance == 0)
-            {
-                fillColumn(to.x, to.y);
-                continue;
-            }
-
-            const auto step = xDistance > 0 ? 1 : -1;
-            for (auto x = from.x; x != to.x + step; x += step)
+            // Adjacent segments share a column. Fill it only once, otherwise
+            // the graph opacity compounds and leaves vertical stripes.
+            for (auto x = from.x + 1; x <= to.x; ++x)
             {
                 const auto proportion = static_cast<float>(x - from.x)
                     / static_cast<float>(xDistance);
                 const auto y = juce::roundToInt(juce::jmap(proportion,
                                                            static_cast<float>(from.y),
                                                            static_cast<float>(to.y)));
-                fillColumn(x, y);
+                appendColumn(x, y);
             }
         }
+        steppedFill.lineTo(static_cast<float>(aliasedPoints.back().x + 1), static_cast<float>(baselineY));
+        steppedFill.lineTo(static_cast<float>(aliasedPoints.front().x), static_cast<float>(baselineY));
+        steppedFill.closeSubPath();
+        graphics.setColour(fillColour);
+        graphics.fillPath(steppedFill);
     }
 
     graphics.setColour(lineColour);

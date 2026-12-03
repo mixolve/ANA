@@ -376,6 +376,7 @@ void CorrView::mouseExit(const juce::MouseEvent& event)
 void CorrView::refreshMode()
 {
     displayedOffline = processor.isOfflineMode();
+    displayedMode = getCorrModeIndex();
     displayedRevision = 0;
     cursorInside = false;
     clearCursorReadouts(cursorReadoutLabel, cursorNoteReadoutLabel, cursorVerticalReadoutLabel);
@@ -394,7 +395,7 @@ void CorrView::timerCallback()
         cursorInside = false;
         clearCursorReadouts(cursorReadoutLabel, cursorNoteReadoutLabel, cursorVerticalReadoutLabel);
     }
-    if (displayedOffline != processor.isOfflineMode())
+    if (displayedOffline != processor.isOfflineMode() || displayedMode != getCorrModeIndex())
         refreshMode();
     syncRangeSliders();
     refreshControls();

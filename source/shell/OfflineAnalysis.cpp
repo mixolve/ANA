@@ -6,10 +6,22 @@
 
 #include <algorithm>
 
+namespace
+{
+ana::offline::EditorView* getClipAnalysisView(const PluginProcessor& processor)
+{
+    auto* view = processor.getEditorView<ana::offline::EditorView>();
+    if (view == nullptr)
+        return nullptr;
+
+    static const bool live = juce::PluginHostType().isAbletonLive();
+    return live || (!processor.isEditorRenderer() && !processor.isPlaybackRenderer()) ? view : nullptr;
+}
+}
 
 bool PluginProcessor::isOfflineSourceAvailable() const noexcept
 {
-    if (isBoundToARA() && (isPlaybackRenderer() || isEditorRenderer()))
+    if (isBoundToARA() && (isPlaybackRenderer() || isEditorRenderer() || isEditorView()))
         return true;
     const auto& bridge = isOfflineMonitorLocation() ? monitorHostBridge : reaperHostBridge;
     return bridge.hasTakeCatalogue();
@@ -26,6 +38,8 @@ int PluginProcessor::getOfflineAnalysisProgress() const noexcept
         return 0;
     if (usesHostFileAnalysis())
         return hostAnalysisWorker.getProgress();
+    if (auto* view = getClipAnalysisView(*this))
+        return view->getAnalysisProgress();
     if (auto* renderer = getEditorRenderer<ana::offline::EditorRenderer>())
         return renderer->getAnalysisProgress();
     if (auto* renderer = getPlaybackRenderer<ana::offline::PlaybackRenderer>())
@@ -37,6 +51,8 @@ int PluginProcessor::getOfflineAnalysisProgress() const noexcept
 void PluginProcessor::cancelOfflineAnalysis()
 {
     hostAnalysisWorker.cancel();
+    if (auto* view = getEditorView<ana::offline::EditorView>())
+        view->cancelAnalysis();
     if (auto* renderer = getEditorRenderer<ana::offline::EditorRenderer>())
         renderer->cancelAnalysis();
     if (auto* renderer = getPlaybackRenderer<ana::offline::PlaybackRenderer>())
@@ -46,7 +62,7 @@ void PluginProcessor::cancelOfflineAnalysis()
 void PluginProcessor::requestOfflineAnalysis(const size_t columnCount, const bool forceRefresh,
                                              const bool specMapMode, const size_t specMapRowCount)
 {
-    if (! isOfflineMode() || ! juce::Process::isForegroundProcess())
+    if (!isOfflineMode() || (usesHostFileAnalysis() && !juce::Process::isForegroundProcess()))
         return;
     const auto pendingRefresh = offlineRefreshPending.exchange(false, std::memory_order_acq_rel);
     const auto shouldForceRefresh = forceRefresh || pendingRefresh;
@@ -121,6 +137,12 @@ void PluginProcessor::requestOfflineAnalysis(const size_t columnCount, const boo
 
     auto* playbackRenderer = getPlaybackRenderer<ana::offline::PlaybackRenderer>();
     auto* editorRenderer = getEditorRenderer<ana::offline::EditorRenderer>();
+    if (!request.useHostTakeChoices)
+        if (auto* view = getClipAnalysisView(*this))
+        {
+            view->requestOfflineAnalysis(std::move(request), shouldForceRefresh);
+            return;
+        }
     if (request.useHostTakeChoices || (playbackRenderer == nullptr && editorRenderer == nullptr))
     {
         // REAPER's catalogue and source files are independent of ARA focus roles.
@@ -142,6 +164,8 @@ std::shared_ptr<const ana::offline::AnalysisResult> PluginProcessor::getAnalysis
 {
     if (usesHostFileAnalysis())
         return hostAnalysisWorker.getAnalysisResult();
+    if (auto* view = getClipAnalysisView(*this))
+        return view->getAnalysisResult();
     std::shared_ptr<const ana::offline::AnalysisResult> playbackAnalysis;
 
     if (auto* renderer = getPlaybackRenderer<ana::offline::PlaybackRenderer>())
@@ -188,6 +212,9 @@ std::vector<ana::offline::SourceChoice> PluginProcessor::getSourceChoices() cons
     auto reaperChoices = reaperHostBridge.getTakeChoices();
     if (reaperHostBridge.hasTakeCatalogue())
         return reaperChoices;
+
+    if (auto* view = getClipAnalysisView(*this))
+        return view->getSourceChoices();
 
     if (auto* renderer = getEditorRenderer<ana::offline::EditorRenderer>())
     {

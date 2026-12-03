@@ -68,7 +68,7 @@ public:
         const bool assigned=available && slots->assigned(id);
         const bool hover=available && isMouseOver() && !ana::ui::square::hoverBlocked() && hoverAt>0 && juce::Time::getMillisecondCounterHiRes()>=hoverAt;
         g.fillAll(!available?juce::Colour(0xff888888):pressed?ana::ui::white:hover?juce::Colour(0xff666666):assigned?ana::ui::white:ana::ui::light);
-        drawEmbeddedButtonText(g,"SL",getLocalBounds(),hover && !pressed?ana::ui::white:ana::ui::background);
+        ana::ui::square::drawEmbeddedButtonText(g,"SL",getLocalBounds(),hover && !pressed?ana::ui::white:ana::ui::background);
     }
 private:
     HostSlots* slots=nullptr;
@@ -78,41 +78,6 @@ private:
     // Assignment and hover changes invalidate the slot; the timer need not repaint unconditionally.
     juce::String lastTarget;
     bool lastAssigned=false,lastHover=false,fastHoverTimer=false;
-    static bool drawEmbeddedButtonText(juce::Graphics& g,const juce::String& text,juce::Rectangle<int> bounds, juce::Colour colour)
-{
-    if (bounds.isEmpty()) return false;
-    g.setColour(colour);
-    juce::GlyphArrangement glyphs;
-    glyphs.addLineOfText(ana::ui::makeFont(), text.trim(), 0.0f, 0.0f);
-    juce::Path ink;
-    glyphs.createPath(ink);
-    const auto shape = ink.getBounds();
-    if (!shape.isEmpty())
-    {
-        const auto zone = bounds.reduced(1).toFloat();
-        juce::GlyphArrangement reference;
-        reference.addLineOfText(ana::ui::makeFont(), "H", 0.0f, 0.0f);
-        juce::Path capInk;
-        reference.createPath(capInk);
-        const auto cap = capInk.getBounds();
-        const auto scale = zone.getHeight() / cap.getHeight();
-        const auto width = shape.getWidth() * scale;
-        const auto overflow = width > zone.getWidth();
-        const auto period = width + 8.0f;
-        const auto offset = overflow ? float(std::fmod(juce::Time::getMillisecondCounterHiRes() * 0.024, double(period))) : 0.0f;
-        const auto x = overflow ? zone.getX() - offset : zone.getCentreX() - width * 0.5f;
-        const auto y = zone.getCentreY() - cap.getCentreY() * scale;
-        const juce::Graphics::ScopedSaveState saved(g);
-        g.reduceClipRegion(bounds.reduced(1));
-        g.fillPath(ink, juce::AffineTransform::scale(scale).translated(x - shape.getX() * scale, y));
-        if (overflow)
-        {
-            g.fillPath(ink, juce::AffineTransform::scale(scale).translated(x + period - shape.getX() * scale, y));
-            return true;
-        }
-    }
-    return false;
-}
     void timerCallback() override
     {
         if (!isShowing()) { stopTimer(); return; }

@@ -7,6 +7,7 @@
 #include "Editor.h"
 #include "EditorSizeLimits.h"
 #include "Processor.h"
+#include "offline/shell/EditorRenderer.h"
 #include "shared/shell/Theme.h"
 #include "shared/shell/SvgExport.h"
 #include "shared/shell/EditorMinimumWidth.h"
@@ -1028,12 +1029,14 @@ public:
         {
             initialPositionRestored = true;
             const auto& state = panelRef.getProcessor().getParameters().state;
-            if (content.dock.dockOnly() && state.hasProperty("ana.settings.dock.x")
-                && state.hasProperty("ana.settings.dock.y"))
+            const auto dockOnly = content.dock.dockOnly();
+            const auto* xKey = dockOnly ? "ana.settings.dock.x" : "ana.settings.expanded.x";
+            const auto* yKey = dockOnly ? "ana.settings.dock.y" : "ana.settings.expanded.y";
+            if (state.hasProperty(xKey) && state.hasProperty(yKey))
             {
                 auto bounds = getBounds();
-                bounds.setPosition(static_cast<int>(state.getProperty("ana.settings.dock.x")),
-                                   static_cast<int>(state.getProperty("ana.settings.dock.y")));
+                bounds.setPosition(static_cast<int>(state.getProperty(xKey)),
+                                   static_cast<int>(state.getProperty(yKey)));
                 showAt(owner, bounds);
             }
             else
@@ -1062,7 +1065,7 @@ public:
 
     void rememberDockGeometry()
     {
-        if (!initialPositionRestored || !isVisible() || !content.dock.dockOnly()) return;
+        if (!initialPositionRestored || !isVisible()) return;
         const auto bounds = getBounds();
         if (bounds.isEmpty()) return;
         auto& state = panelRef.getProcessor().getParameters().state;
@@ -1071,8 +1074,17 @@ public:
             if (static_cast<int>(state.getProperty(key, -999999)) != value)
                 state.setProperty(key, value, nullptr);
         };
-        put("ana.settings.dock.x", bounds.getX());
-        put("ana.settings.dock.y", bounds.getY());
+        if (content.dock.dockOnly())
+        {
+            put("ana.settings.dock.x", bounds.getX());
+            put("ana.settings.dock.y", bounds.getY());
+        }
+        else
+        {
+            put("ana.settings.expanded.x", bounds.getX());
+            put("ana.settings.expanded.y", bounds.getY());
+            put("ana.settings.dock.expandedHeight", bounds.getHeight());
+        }
     }
 
     void showAboutPopup(AboutPopup& popup) { content.showAboutPopup(popup); }
@@ -1181,6 +1193,8 @@ PluginEditor::PluginEditor(PluginProcessor& processorRef)
       corrDisplay(processorRef),
       lvlsDisplay(processorRef)
 {
+    if (auto* view = getARAEditorView<ana::offline::EditorView>())
+        view->attachStateProcessor(audioProcessor);
     // Opening a new editor must never strand the user in CLEAN VIEW.
     if (auto* clean = audioProcessor.getParameters().getParameter(PluginProcessor::cleanViewParameterId))
         if (clean->getValue() >= 0.5f)
@@ -1330,15 +1344,14 @@ PluginEditor::PluginEditor(PluginProcessor& processorRef)
             editor.showAnalyzerPage(ana::AnalyzerPage::spec, editor.showingAnalyzerSettings);
             editor.specDisplay.refreshMode();
         }
-        else if (index >= 2 && index <= 4)
+        else if (index == 2)
         {
-            editor.audioProcessor.setCorrMode(index == 2 ? 2 : index == 3 ? 0 : 1);
             editor.showAnalyzerPage(ana::AnalyzerPage::corr, editor.showingAnalyzerSettings);
             editor.corrDisplay.refreshMode();
         }
-        else if (index == 5)
+        else if (index == 3)
             editor.showAnalyzerPage(ana::AnalyzerPage::lvls, editor.showingAnalyzerSettings);
-        else if (index == 6)
+        else if (index == 4)
             editor.showAnalyzerPage(ana::AnalyzerPage::scop, editor.showingAnalyzerSettings);
         editor.settingsComponent.refreshExternalState();
         editor.repaint();
@@ -1436,6 +1449,9 @@ PluginEditor::PluginEditor(PluginProcessor& processorRef)
 
 PluginEditor::~PluginEditor()
 {
+    stopTimer();
+    if (auto* view = getARAEditorView<ana::offline::EditorView>())
+        view->detachStateProcessor();
     unregisterDockScreenset();
 #if JUCE_MAC
     ana::svg_export::removeKeyboardShortcut(svgExportKeyboardMonitor);
@@ -1839,6 +1855,8 @@ void PluginEditor::syncDisplayedEditorSize()
 
 void PluginEditor::timerCallback()
 {
+    if (auto* view = getARAEditorView<ana::offline::EditorView>())
+        view->synchroniseClipState();
     if (dockScreensetInitializationComplete)
         registerDockScreenset();
     const auto stateChanged = displayedStateRevision != audioProcessor.getStateRevision();
@@ -2025,12 +2043,7 @@ void PluginEditor::refreshOfflineSelectionButtons()
 {
     auto latestChoices = audioProcessor.getSourceChoices();
     audioProcessor.refreshOfflineSelection(latestChoices);
-    const auto choicesChanged = latestChoices != offlineSourceChoices;
     offlineSourceChoices = std::move(latestChoices);
-    if (choicesChanged && ! offlineSourceChoices.empty())
-    {
-        updateButton.setButtonText("00");
-    }
     const auto sourceId = audioProcessor.getSelectedOfflineSourceId();
     const auto selectedTakeNumber = audioProcessor.getSelectedOfflineTakeNumber();
     std::vector<int> availableTakeNumbers;
@@ -2131,7 +2144,7 @@ void PluginEditor::mouseUp(const juce::MouseEvent& event)
 void PluginEditor::refreshOfflineUpdateStatus()
 {
     const auto progress = audioProcessor.getOfflineAnalysisProgress();
-    updateButton.setButtonText(progress < 0 ? juce::String("ERR")
+    updateButton.setButtonText(progress < 0 ? juce::String("ER")
                                            : progress >= 100 ? juce::String("UD")
                                           : juce::String(progress).paddedLeft('0', 2));
 }

@@ -40,6 +40,7 @@ public:
     uint64_t getScopClearRevision() const { return scopClearRevision.load(std::memory_order_acquire); }
     static constexpr const char* dockCountParameterId="unit/main/dock-count";
     int getCollapsedDockCount() const;
+    uint32_t getDockClipCount() const noexcept { return dockClipCount.load(std::memory_order_relaxed); }
     static constexpr const char* analysisModeParameterId = "mode";
     HostSlots& getHostSlots() { return *hostSlots; }
     static constexpr const char* offlineMonitorParameterId = "unit/main/monitor";
@@ -222,6 +223,8 @@ public:
     void changeProgramName(int index, const juce::String& newName) override;
 
     void getStateInformation(juce::MemoryBlock& destData) override;
+    uint64_t getPersistentStateRevision() const noexcept
+    { return persistentStateRevision.load(std::memory_order_relaxed); }
     void setStateInformation(const void* data, int sizeInBytes) override;
     uint64_t getStateRevision() const noexcept { return stateRevision.load(std::memory_order_acquire); }
     bool registerDockScreenset(const char* id, ReaperHostBridge::ScreensetCallback callback,
@@ -309,6 +312,7 @@ public:
     int getScopSingleViewBand() const noexcept;
     bool isScopFullSourceView() const noexcept;
     ana::AnalyzerPage getAnalyzerPageState() const noexcept;
+    int getDisplayChoiceIndex() const noexcept;
     bool isSpecMapView() const noexcept;
     bool isCleanView() const noexcept;
     bool isScreensaverEnabled() const noexcept;
@@ -352,6 +356,7 @@ private:
     juce::AudioProcessorValueTreeState parameters;
     std::atomic<bool> restoringState { false };
     std::atomic<uint64_t> stateRevision { 0 };
+    std::atomic<uint64_t> persistentStateRevision { 0 };
     juce::CriticalSection stateSerializationLock;
     ana::spec::SpecProcessor specProcessor;
     ana::corr::CorrProcessor corrProcessor;
@@ -373,6 +378,7 @@ private:
     std::atomic<int> pendingDisplaySelection { -1 };
     bool hostWasPlaying = false;
     std::atomic<int> hostTransportState { -1 };
+    std::atomic<uint32_t> dockClipCount { 0 };
     bool processingOffline = false;
     juce::AudioBuffer<float> analysisScratch;
     std::atomic<double> hostTempoBpm { 120.0 };
