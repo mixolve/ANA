@@ -3,68 +3,109 @@
 #include "Theme.h"
 #include "ValueRange.h"
 #include "PointerInput.h"
+#include "ValueDragCursor.h"
 #include <limits>
-#include <optional>
 
 namespace ana::ui::square
 {
 inline constexpr int size = 80;
 inline constexpr int spacing = 8;
 inline constexpr int columns = 6;
-inline constexpr int edgeInset = 4;
+inline constexpr int minimumSettingsColumns = 2;
+inline constexpr int maximumSettingsColumns = 12;
+inline const juce::Identifier settingsColumnsKey { "ana.settings.columns" };
+inline int settingsColumns(const juce::ValueTree& state)
+{
+    return juce::jlimit(minimumSettingsColumns, maximumSettingsColumns,
+        int(state.getProperty(settingsColumnsKey, columns)));
+}
+inline constexpr int gridWidth(int count) { return count * (size + spacing) - spacing; }
 inline constexpr int innerGap = 2;
-inline constexpr int indicatorSize = 12;
+inline constexpr int edgeInset = innerGap + 1;
+inline constexpr int standardTextHeight = 44;
+inline constexpr int indicatorSize = (size - standardTextHeight) / 2 - edgeInset - innerGap;
 inline constexpr int contentWidth = columns * size + (columns - 1) * spacing;
 inline constexpr int windowWidth = contentWidth + 4 * spacing + 40;
 inline const juce::Colour panelBackground { 0xff666666 };
 inline const juce::Colour disabled { 0xff888888 };
-inline int activeValueDrags=0;
-inline bool hoverBlocked()
-{ return activeValueDrags>0 || juce::Desktop::getInstance().getNumDraggingMouseSources()>0; }
-
 inline juce::Rectangle<int> rail(juce::Rectangle<int> bounds)
 {
     return bounds.reduced(edgeInset).withHeight(indicatorSize);
 }
 
-inline juce::Rectangle<int> textBounds(juce::Rectangle<int> bounds, bool hasRail)
+inline juce::Rectangle<int> textBounds(juce::Rectangle<int> bounds, bool hasRail, bool hasFooter = false)
 {
     auto text = bounds.reduced(edgeInset);
     if (hasRail) text.removeFromTop(indicatorSize + innerGap);
+    if (hasFooter) text.removeFromBottom(indicatorSize + innerGap);
     return text;
 }
 
-inline bool drawCaption(juce::Graphics& g, const juce::String& source, juce::Rectangle<int> bounds)
+class CaptionClock
+{
+public:
+    double elapsed(const juce::String& text)
+    {
+        const auto now = juce::Time::getMillisecondCounterHiRes();
+        if (text != lastText)
+        {
+            lastText = text;
+            startedAt = now;
+        }
+        return (now - startedAt) * 0.001;
+    }
+
+private:
+    juce::String lastText;
+    double startedAt = 0.0;
+};
+
+inline bool drawCaption(juce::Graphics& g, const juce::String& source, juce::Rectangle<int> bounds,
+                        double elapsed = 0.0)
 {
     const juce::Graphics::ScopedSaveState saved(g);
     if (bounds.isEmpty() || !g.reduceClipRegion(bounds)) return false;
-    auto text = uppercaseText(source);
-    if (text.indexOfChar('-') > 0) text = text.replaceCharacter('-', ' ');
-    // SCOP's L TO R is explicitly a one-line caption, including in an 80px tile.
-    auto font = makeFont();
-    const auto lineHeight = juce::roundToInt(font.getHeight());
+
+    auto text = uppercaseText(source.trim()).replaceCharacter('\r', ' ');
+    const auto explicitLines = source.containsChar('\n');
+    const auto compound = !explicitLines && text.indexOfChar('-') > 0;
+    bool containsLetters = false;
+    for (const auto character : text)
+        containsLetters = containsLetters || juce::CharacterFunctions::isLetter(character);
+    if (compound && containsLetters)
+    {
+        for (int index = 1; index < text.length(); ++index)
+            if (text[index] == '-' && !(index + 1 < text.length()
+                && (juce::CharacterFunctions::isDigit(text[index + 1]) || text[index + 1] == '.')
+                && (juce::CharacterFunctions::isWhitespace(text[index - 1]) || text[index - 1] == '-')))
+                text = text.replaceSection(index, 1, " ");
+    }
+
+    const auto font = makeFont();
+    const auto lineHeight = juce::jmax(1, juce::roundToInt(font.getHeight()));
+    const auto maxLines = juce::jlimit(1, 2, bounds.getHeight() / lineHeight);
     const auto words = juce::StringArray::fromTokens(text, " ", "");
-    if (text != "L TO R" && !text.containsChar('\n') && bounds.getHeight() >= 2 * lineHeight && words.size() > 1
-        && (source.containsChar('-') || getTextPixelWidth(font, text) > bounds.getWidth()))
+    if (text != "L TO R" && !explicitLines && maxLines > 1 && words.size() > 1
+        && (compound || getTextPixelWidth(font, text) > bounds.getWidth()))
     {
         int splitAt = 1, bestWidth = std::numeric_limits<int>::max();
         for (int split = 1; split < words.size(); ++split)
         {
             const auto width = juce::jmax(getTextPixelWidth(font, words.joinIntoString(" ", 0, split)),
-                getTextPixelWidth(font, words.joinIntoString(" ", split, words.size() - split)));
+                getTextPixelWidth(font, words.joinIntoString(" ", split)));
             if (width < bestWidth) { bestWidth = width; splitAt = split; }
         }
-        text = words.joinIntoString(" ", 0, splitAt) + "\n"
-            + words.joinIntoString(" ", splitAt, words.size() - splitAt);
+        text = words.joinIntoString(" ", 0, splitAt) + "\n" + words.joinIntoString(" ", splitAt);
     }
     const auto lines = juce::StringArray::fromLines(text);
-    const auto count = juce::jmin(2, lines.size());
+    const auto count = juce::jmin(maxLines, lines.size());
     auto y = bounds.getCentreY() - count * lineHeight / 2;
     bool scrolling = false;
     g.setFont(font);
     for (int line = 0; line < count; ++line)
     {
-        scrolling = drawLoopingText(g, lines[line], bounds.withY(y).withHeight(lineHeight), font) || scrolling;
+        scrolling = drawLoopingText(g, lines[line], bounds.withY(y).withHeight(lineHeight), font,
+            juce::Justification::centred, elapsed, true) || scrolling;
         y += lineHeight;
     }
     return scrolling;
@@ -84,7 +125,8 @@ inline void paintTextButton(juce::Graphics& g, juce::Rectangle<int> bounds,
     g.setColour(enabled && hovering && !pressed ? white : background);
 }
 
-inline bool drawEmbeddedButtonText(juce::Graphics& g,const juce::String& text,juce::Rectangle<int> bounds, juce::Colour colour)
+inline bool drawEmbeddedButtonText(juce::Graphics& g, const juce::String& text, juce::Rectangle<int> bounds,
+                                   juce::Colour colour, bool fitWidth = false)
 {
     const auto zone = bounds.reduced(1).toFloat();
     if (zone.isEmpty()) return false;
@@ -102,9 +144,10 @@ inline bool drawEmbeddedButtonText(juce::Graphics& g,const juce::String& text,ju
         reference.createPath(capInk);
         const auto cap = capInk.getBounds();
         if (cap.isEmpty()) return false;
-        const auto scale = zone.getHeight() / cap.getHeight();
+        const auto heightScale = zone.getHeight() / cap.getHeight();
+        const auto scale = fitWidth ? juce::jmin(heightScale, zone.getWidth() / shape.getWidth()) : heightScale;
         const auto width = shape.getWidth() * scale;
-        const auto overflow = width > zone.getWidth();
+        const auto overflow = !fitWidth && width > zone.getWidth();
         const auto period = width + 8.0f;
         const auto offset = overflow ? float(std::fmod(juce::Time::getMillisecondCounterHiRes() * 0.024, double(period))) : 0.0f;
         const auto x = overflow ? zone.getX() - offset : zone.getCentreX() - width * 0.5f;
@@ -123,27 +166,17 @@ inline bool drawEmbeddedButtonText(juce::Graphics& g,const juce::String& text,ju
 
 inline juce::Rectangle<int> footerBounds(juce::Rectangle<int> bounds)
 {
-    return bounds.reduced(edgeInset - 1).removeFromBottom(indicatorSize + 1);
+    return bounds.reduced(edgeInset).removeFromBottom(indicatorSize);
 }
 
-inline bool pointerOver(const juce::Component& component, juce::Rectangle<int> bounds);
+inline const juce::Identifier invertShowProperty { "ana.settings.invertShow" };
 
-inline bool paintDockBadge(juce::Graphics& g, juce::Component& component, bool enabled)
+inline bool isShowInverted(const juce::Component& component)
 {
-    const auto& properties = component.getProperties();
-    const auto badge = properties["dockBadge"].toString();
-    if (badge.isEmpty())
-        return false;
-    auto footer = footerBounds(component.getLocalBounds());
-    const auto hovered = pointerOver(component, footer);
-    if (!hovered)
-        footer.setWidth(footer.getWidth() / 2 - innerGap / 2);
-    g.setColour(enabled ? light : disabled);
-    g.fillRect(footer);
-    g.setColour(background);
-    const auto font = makeFont().withHeight(12.0f);
-    g.setFont(font);
-    return drawLoopingText(g, hovered ? properties["dockBadgeTitle"].toString() : badge, footer, font);
+    for (auto* parent = component.getParentComponent(); parent != nullptr; parent = parent->getParentComponent())
+        if (parent->getProperties().contains(invertShowProperty))
+            return bool(parent->getProperties()[invertShowProperty]);
+    return false;
 }
 
 inline juce::Rectangle<int> marker(juce::Rectangle<int> bounds, double position)
@@ -156,23 +189,151 @@ inline juce::Rectangle<int> marker(juce::Rectangle<int> bounds, double position)
 
 inline bool pointerOver(const juce::Component& component, juce::Rectangle<int> bounds)
 {
-    if(hoverBlocked() || !component.isShowing() || juce::Component::getCurrentlyModalComponent()!=nullptr) return false;
-    // Native coordinates cannot drift into neighbouring controls with JUCE's
-    // hidden, unbounded cursor. Geometry is queried afresh, including side edges.
-    const auto point=component.getLocalPoint(nullptr,juce::Desktop::getMousePosition().toFloat());
-    if(!bounds.toFloat().contains(point)) return false;
-    auto* root=component.getTopLevelComponent();
-    auto* hit=root->getComponentAt(root->getLocalPoint(&component,point).toInt());
-    return hit==&component || (hit!=nullptr && component.isParentOf(hit));
+    return !component.isCurrentlyBlockedByAnotherModalComponent() && isMouseHovering(component, bounds);
 }
 
+class Hover final : private juce::MouseListener, private juce::Timer
+{
+public:
+    explicit Hover(juce::Component& owner, bool delayExit = false) : component(owner), retainOnExit(delayExit)
+    { component.addMouseListener(this, true); }
+    ~Hover() override { component.removeMouseListener(this); }
+
+    bool ready(bool enabled = true)
+    {
+        return ready(component.getLocalBounds(), enabled);
+    }
+
+    bool ready(juce::Rectangle<int> bounds, bool enabled)
+    {
+        region = bounds;
+        canHover = enabled;
+        update();
+        return shown;
+    }
+
+private:
+    void update()
+    {
+        if (!canHover || !component.isEnabled() || !component.isShowing()
+            || hiddenValueDrags > 0 || component.isCurrentlyBlockedByAnotherModalComponent())
+        {
+            requested = shown = false;
+            eventInside = false;
+            stopTimer();
+            return;
+        }
+        auto eventIsCurrent = eventInside && nativePositionAtEvent == juce::Desktop::getMousePosition();
+       #if JUCE_MAC
+        if (component.getTopLevelComponent()->getProperties().contains(auxiliaryPointerInside))
+            eventIsCurrent = false;
+       #endif
+        const auto hovering = eventIsCurrent ? region.toFloat().contains(eventPosition)
+                                             : pointerOver(component, region);
+        if (hovering == requested) return;
+        requested = hovering;
+        if (!hovering && !retainOnExit)
+        {
+            shown = false;
+            stopTimer();
+        }
+        else if (shown != requested) startTimer(50);
+        else stopTimer();
+    }
+    void pointerChanged(const juce::MouseEvent& event, bool inside)
+    {
+        if (!event.source.isMouse()) return;
+        eventInside = inside;
+        nativePositionAtEvent = juce::Desktop::getMousePosition();
+        eventPosition = event.getEventRelativeTo(&component).position;
+        update();
+        component.repaint();
+    }
+    void mouseEnter(const juce::MouseEvent& event) override { pointerChanged(event, true); }
+    void mouseMove(const juce::MouseEvent& event) override { pointerChanged(event, true); }
+    void mouseExit(const juce::MouseEvent& event) override { pointerChanged(event, false); }
+    void mouseUp(const juce::MouseEvent& event) override { pointerChanged(event, false); }
+    void timerCallback() override
+    {
+        stopTimer();
+        update();
+        if (!isTimerRunning()) shown = requested;
+        component.repaint();
+    }
+
+    juce::Component& component;
+    juce::Rectangle<int> region;
+    juce::Point<float> eventPosition;
+    juce::Point<int> nativePositionAtEvent;
+    const bool retainOnExit;
+    bool eventInside = false;
+    bool canHover = false;
+    bool requested = false;
+    bool shown = false;
+};
+
+class ResetHold final : private juce::Timer
+{
+public:
+    explicit ResetHold(juce::Component& owner) : component(owner) {}
+
+    void arm()
+    {
+        confirmed = false;
+        startTimer(500);
+    }
+
+    void cancel()
+    {
+        stopTimer();
+        if (std::exchange(confirmed, false)) component.repaint();
+    }
+
+    bool blocksDrag(const juce::MouseEvent& event)
+    {
+        if (confirmed) return true;
+        if (!isTimerRunning()) return false;
+        if (event.getDistanceFromDragStart() < 4) return true;
+        cancel();
+        return false;
+    }
+
+    bool release()
+    {
+        const auto result = confirmed;
+        cancel();
+        return result;
+    }
+
+    bool ready() const { return confirmed; }
+
+private:
+    void timerCallback() override
+    {
+        stopTimer();
+        confirmed = component.isShowing() && component.isEnabled();
+        if (confirmed) component.repaint();
+    }
+    juce::Component& component;
+    bool confirmed = false;
+};
+
 inline void paintRail(juce::Graphics& g, juce::Rectangle<int> bounds, double position, bool enabled,
-                      bool interacting = false, bool hovered = false)
+                      bool interacting, bool hovered, bool marked)
 {
     const auto track = rail(bounds);
-    g.setColour(light);
-    g.fillRect(track.toFloat().withY(float(track.getCentreY()) - 0.5f).withHeight(1.0f));
-    g.setColour(!enabled ? disabled : interacting ? white : hovered ? panelBackground : light);
+    if (marked)
+    {
+        g.setColour(white);
+        g.fillRect(track.getX(), track.getCentreY() - 1, track.getWidth(), 2);
+    }
+    else
+    {
+        g.setColour(light);
+        g.fillRect(track.toFloat().withY(track.toFloat().getCentreY() - 0.5f).withHeight(1.0f));
+    }
+    g.setColour(enabled && interacting ? white : enabled && hovered ? panelBackground
+            : marked ? white : enabled ? light : disabled);
     g.fillRect(marker(bounds, position));
 }
 
@@ -199,6 +360,7 @@ public:
         {
             if (juce::jmax(std::abs(offset.x), std::abs(offset.y)) < 3.0f) return;
             axis = std::abs(offset.x) >= std::abs(offset.y) ? 1 : 2;
+            distance = axis == 1 ? double(offset.x) : -double(offset.y);
         }
         const auto next = axis == 1 ? double(offset.x) : -double(offset.y);
         const auto previousDistance = distance;
@@ -208,16 +370,7 @@ public:
         if (!moved)
         {
             moved = true;
-            ++activeValueDrags; hoverLock=true; dragComponent=event.eventComponent;
-            if(dragComponent!=nullptr) dragComponent->getTopLevelComponent()->repaint();
-            if(event.eventComponent!=nullptr && event.eventComponent->isShowing())
-            {
-                mouse = event.source;
-                startPosition = event.getMouseDownScreenPosition().toFloat();
-                unbounded = mouse->canDoUnboundedMovement() && !mouse->isUnboundedMouseMovementEnabled();
-                if (unbounded) mouse->enableUnboundedMouseMovement(true);
-                mouse->hideCursor();
-            }
+            cursor.hold(event);
             gesture = std::make_unique<juce::Slider::ScopedDragNotification>(*target);
         }
         if (choices > 2)
@@ -250,16 +403,7 @@ public:
             target->setValue(target->proportionOfLengthToValue(double(index) / (choices - 1)), juce::sendNotificationSync);
         }
         gesture.reset(); target = nullptr;
-        if (mouse.has_value())
-        {
-            if (unbounded) mouse->enableUnboundedMouseMovement(false);
-            mouse->setScreenPosition(startPosition);
-            mouse->revealCursor(); mouse->forceMouseCursorUpdate(); mouse.reset();
-        }
-        // Keep other controls inert until the real cursor is restored.
-        if(hoverLock) { --activeValueDrags; hoverLock=false; }
-        if(dragComponent!=nullptr) dragComponent->getTopLevelComponent()->repaint();
-        dragComponent=nullptr;
+        cursor.end();
     }
 private:
     juce::Component::SafePointer<juce::Slider> target;
@@ -268,9 +412,7 @@ private:
     double dragUnitStep = 0.0, startValue = 0.0, unitTravel = 0.0;
     double dragScale = 1.0;
     int axis = 0, choices = 0;
-    bool moved = false, unbounded = false, hoverLock=false;
-    juce::Component::SafePointer<juce::Component> dragComponent;
-    std::optional<juce::MouseInputSource> mouse;
-    juce::Point<float> startPosition;
+    bool moved = false;
+    ValueDragCursor cursor;
 };
 }

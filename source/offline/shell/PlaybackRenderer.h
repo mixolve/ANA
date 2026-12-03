@@ -40,6 +40,7 @@ public:
     void cancelAnalysis() { analysisWorker.cancel(); }
     std::shared_ptr<const offline::AnalysisResult> getAnalysisResult() const;
     std::vector<offline::SourceChoice> getSourceChoices() const;
+    juce::String getTrackName() const;
     bool setHostSourceChoices(const std::vector<offline::SourceChoice>& choices);
     int getAnalysisProgress() const noexcept { return analysisWorker.getProgress(); }
 
@@ -80,6 +81,7 @@ private:
     std::unique_ptr<juce::AudioBuffer<float>> sourceBuffer;
     std::atomic<bool> hostTakeSelectionPresent { false };
     mutable SourceChoiceCache sourceChoiceCache;
+    mutable juce::String cachedTrackName;
     std::atomic<uint64_t> regionGeneration { 0 };
     std::shared_ptr<const std::vector<RtTake>> rtTakes;
     bool useBufferedReaders = true;

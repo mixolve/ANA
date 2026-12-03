@@ -16,6 +16,7 @@ using ana::editor_detail::editorResizeHandleThickness;
 void PluginEditor::paintOverChildren(juce::Graphics& g)
 {
     NumericValueBox::paintRangeIndicators(g,*this);
+    if (!svgLayoutActive) controlHelp.paint(g, *this);
     g.setColour(ana::ui::background);
     g.drawRect(getLocalBounds(),2);
 }
@@ -57,30 +58,23 @@ void PluginEditor::resized()
     auto scopBounds = area;
     scopBounds.setTop(topRowY - ana::ui::gap.pixels());
     scopBounds.setBottom(getHeight());
-    const bool showTake=audioProcessor.isOfflineMode() && !audioProcessor.isOfflineMonitorLocation();
     const int updateWidth=ana::ui::controlHeight;
-    const int overlayWidth=showTake?takeButton.getPreferredWidth()+ana::ui::gap.pixels():0;
     for(auto* view:std::array<juce::Component*,4>{ &scopDisplay,&specDisplay,&corrDisplay,&lvlsDisplay })
     {
         const auto viewTop = view == &scopDisplay ? scopBounds.getY() : area.getY();
-        view->getProperties().set("topRightOverlayWidth",overlayWidth);
-        view->getProperties().set("topLeftOverlayWidth",updateWidth+2*ana::ui::gap.pixels());
+        view->getProperties().set("topLeftOverlayWidth",updateWidth+ana::ui::gap.pixels());
         view->getProperties().set("topLeftOverlayBottom", topRowY + updateWidth - viewTop);
     }
     for(auto* control:std::array<juce::Component*,3>{ &clearButton,&freezeButton,&fullSourceButton })
     { control->setVisible(false); control->setBounds({}); }
     updateButton.setVisible(true);
-    updateButton.setBounds(layoutBounds.getX() + 2 * ana::ui::gap.pixels(), topRowY, updateWidth, updateWidth);
-    takeButton.setVisible(showTake);
-    takeButton.setBounds(showTake ? juce::Rectangle<int>(
-        area.getRight() - ana::scop::bandZoomSliderWidth - ana::ui::gap.pixels() - takeButton.getPreferredWidth(),
-        topRowY, takeButton.getPreferredWidth(), ana::ui::controlHeight) : juce::Rectangle<int>());
+    updateButton.setBounds(area.getX(), topRowY, updateWidth, updateWidth);
     scopDisplay.setBounds(scopBounds);
     specDisplay.setBounds(area);
     corrDisplay.setBounds(area);
     lvlsDisplay.setBounds(area);
     scopDisplay.resized(); specDisplay.resized(); corrDisplay.resized(); lvlsDisplay.resized();
-    updateButton.toFront(false); takeButton.toFront(false);
+    updateButton.toFront(false);
 
     if (cornerResizer != nullptr)
     {
@@ -112,11 +106,6 @@ void PluginEditor::resized()
         if (cornerResizer != nullptr) cornerResizer->toFront(false);
     }
 
-    if (choicePrompt != nullptr)
-    {
-        choicePrompt->setBounds(layoutBounds);
-        choicePrompt->toFront(true);
-    }
     if (animationOverlay != nullptr && !animationOverlay->isVisible()) animationOverlay->setBounds(layoutBounds.reduced(2));
     if (animationOverlay != nullptr && animationOverlay->isVisible())
     {

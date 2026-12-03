@@ -8,19 +8,27 @@ class SlotsPanel final : public juce::Component, private juce::Timer
 public:
     explicit SlotsPanel(HostSlots& slotsIn):slots(slotsIn)
     { setWantsKeyboardFocus(true); for(int i=0;i<HostSlots::count;++i) { rows[size_t(i)]=std::make_unique<Row>(*this,i); addAndMakeVisible(*rows[size_t(i)]); } startTimerHz(15); }
-    void resized() override { for(int i=0;i<HostSlots::count;++i) rows[size_t(i)]->setBounds(0,i*88,getWidth(),80); }
-    static constexpr int contentHeight=64*80+63*8;
+    static constexpr int tileSize = ana::ui::square::size;
+    static constexpr int gap = ana::ui::square::spacing;
+    static constexpr int stride = tileSize + gap;
+    static constexpr int contentHeight = HostSlots::count * stride - gap;
+    void resized() override
+    {
+        for (int index = 0; index < HostSlots::count; ++index)
+            rows[static_cast<size_t>(index)]->setBounds(0, index * stride, getWidth(), tileSize);
+    }
     void cancelMove() { beginDragAutoRepeat(0); source=destination=-1; repaint(); }
     void mouseDown(const juce::MouseEvent&) override { cancelMove(); }
     bool keyPressed(const juce::KeyPress& key) override
-    { if(key.isKeyCode(juce::KeyPress::escapeKey) || key.isKeyCode(juce::KeyPress::returnKey)) { cancelMove(); return true; } return false; }
+    { if(source>=0 && (key.isKeyCode(juce::KeyPress::escapeKey) || key.isKeyCode(juce::KeyPress::returnKey))) { cancelMove(); return true; } return false; }
 private:
     HostSlots& slots; int source=-1,destination=-1;
     struct Row final : juce::Component
     {
         SlotsPanel& owner; int index; double flashUntil=0; bool down=false,dragged=false,marqueePending=false; int pressedCell=-1;
-        Row(SlotsPanel& ownerIn,int i):owner(ownerIn),index(i) { setName("host-slot-"+juce::String(i+1)); setMouseCursor(juce::MouseCursor::NormalCursor); }
-        bool hitTest(int x,int y) override { return x>=0 && x<getWidth() && y>=0 && y<getHeight() && (x<80 || x>=88); }
+        ana::ui::square::Hover hover { *this };
+        Row(SlotsPanel& ownerIn,int i):owner(ownerIn),index(i) { setName("host-slot-"+juce::String(i+1)); getProperties().set("searchTitle", "SLOT " + juce::String(i+1).paddedLeft('0', 2) + " " + HostSlots::letter(i)); setMouseCursor(juce::MouseCursor::NormalCursor); }
+        bool hitTest(int x,int y) override { return x>=0 && x<getWidth() && y>=0 && y<getHeight() && (x<tileSize || x>=tileSize+gap); }
         juce::MouseCursor getMouseCursor() override { return owner.source>=0?juce::MouseCursor(juce::MouseCursor::DraggingHandCursor):juce::MouseCursor(juce::MouseCursor::NormalCursor); }
         void paint(juce::Graphics& g) override
         {
@@ -28,7 +36,7 @@ private:
             const bool moving=owner.source==index || owner.destination==index;
             const bool enabled=target.isNotEmpty() || owner.source>=0;
             const bool flash=enabled && juce::Time::getMillisecondCounterHiRes()<flashUntil;
-            auto number=getLocalBounds().withWidth(80), label=getLocalBounds().withTrimmedLeft(88);
+            auto number=getLocalBounds().withWidth(tileSize), label=getLocalBounds().withTrimmedLeft(tileSize+gap);
             for(auto r:{number,label})
             {
                 g.setColour(ana::ui::dark); g.fillRect(r);
@@ -38,18 +46,21 @@ private:
             const auto normal=enabled?ana::ui::light:juce::Colour(0xff888888);
             const bool numberHeld=enabled && down && !dragged && pressedCell==0;
             const bool labelHeld=enabled && down && !dragged && pressedCell==1;
-            g.setColour(numberHeld?ana::ui::white:moving?ana::ui::square::panelBackground:normal); g.fillRect(numberText);
-            g.setColour(moving && !numberHeld?ana::ui::white:ana::ui::background);
+            const auto hovering = enabled && !moving && hover.ready();
+            const auto hotNumber = hovering && ana::ui::square::pointerOver(*this, number);
+            const auto hotLabel = hovering && ana::ui::square::pointerOver(*this, label);
+            g.setColour(numberHeld?ana::ui::white:(moving || hotNumber)?ana::ui::square::panelBackground:normal); g.fillRect(numberText);
+            g.setColour((moving || hotNumber) && !numberHeld?ana::ui::white:ana::ui::background);
             if(ana::ui::square::drawCaption(g,juce::String::formatted("%02d-",index+1)+HostSlots::letter(index),numberText)) ana::ui::scheduleMarqueeRepaint(*this,marqueePending);
-            g.setColour(flash || labelHeld?ana::ui::white:moving?ana::ui::square::panelBackground:normal); g.fillRect(labelText);
-            g.setColour(moving && !flash && !labelHeld?ana::ui::white:ana::ui::background); g.setFont(ana::ui::makeFont());
+            g.setColour(flash || labelHeld?ana::ui::white:(moving || hotLabel)?ana::ui::square::panelBackground:normal); g.fillRect(labelText);
+            g.setColour((moving || hotLabel) && !flash && !labelHeld?ana::ui::white:ana::ui::background); g.setFont(ana::ui::makeFont());
             if(ana::ui::drawLoopingText(g,owner.slots.displayName(index).toUpperCase(),labelText.reduced(8,0),ana::ui::makeFont(),juce::Justification::centredLeft)) ana::ui::scheduleMarqueeRepaint(*this,marqueePending);
         }
         void mouseDown(const juce::MouseEvent& e) override
         {
             if(owner.slots.targetId(index).isEmpty() && owner.source<0) return;
             down=e.mods.isLeftButtonDown() || e.mods.isCtrlDown(); dragged=false;
-            pressedCell=e.position.x<80?0:1; repaint();
+            pressedCell=e.position.x<tileSize?0:1; repaint();
             owner.grabKeyboardFocus();
         }
         void mouseDrag(const juce::MouseEvent& e) override
@@ -64,8 +75,8 @@ private:
                 if(!viewport->getLocalBounds().toFloat().contains(vp)) { owner.destination=-1; owner.repaint(); return; }
             }
             const auto position=owner.getLocalPoint(nullptr,screen);
-            const auto candidate=int(position.y)/88;
-            owner.destination=owner.getLocalBounds().toFloat().contains(position) && int(position.y)%88<80 && juce::isPositiveAndBelow(candidate,HostSlots::count)?candidate:-1;
+            const auto candidate=int(position.y)/stride;
+            owner.destination=owner.getLocalBounds().toFloat().contains(position) && int(position.y)%stride<tileSize && juce::isPositiveAndBelow(candidate,HostSlots::count)?candidate:-1;
             owner.repaint();
         }
         void mouseUp(const juce::MouseEvent& e) override
@@ -78,8 +89,8 @@ private:
                 const auto screen=e.source.getScreenPosition(); const auto position=owner.getLocalPoint(nullptr,screen);
                 bool inside=owner.getLocalBounds().toFloat().contains(position);
                 if(auto* viewport=owner.findParentComponentOfClass<juce::Viewport>()) inside=inside && viewport->getLocalBounds().toFloat().contains(viewport->getLocalPoint(nullptr,screen));
-                const auto candidate=int(position.y)/88;
-                if(inside && int(position.y)%88<80 && owner.source>=0 && juce::isPositiveAndBelow(candidate,HostSlots::count)) owner.slots.swap(owner.source,candidate);
+                const auto candidate=int(position.y)/stride;
+                if(inside && int(position.y)%stride<tileSize && owner.source>=0 && juce::isPositiveAndBelow(candidate,HostSlots::count)) owner.slots.swap(owner.source,candidate);
                 owner.cancelMove(); return;
             }
             if(!getLocalBounds().contains(e.getPosition()) || e.mouseWasDraggedSinceMouseDown()) return;

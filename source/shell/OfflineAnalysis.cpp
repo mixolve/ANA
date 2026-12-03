@@ -72,9 +72,7 @@ void PluginProcessor::requestOfflineAnalysis(const size_t columnCount, const boo
     const auto sourceChoices = getSourceChoices();
     refreshOfflineSelection(sourceChoices);
     const juce::String sourceId; // Automatic: all items on the current track, or selected items.
-    const auto takeNumber = isOfflineMonitorLocation()
-        ? (isOfflineKeepSecondTake() ? 2 : 1)
-        : getSelectedOfflineTakeNumber();
+    const auto takeNumber = getSelectedOfflineTakeNumber();
     const auto& fftSizes = ana::fft::StereoFftStream::supportedFftSizes;
     const auto* specFftSizeValue = getRawParameterValue(specFftSizeParameterId);
     const auto specFftSizeIndex = juce::jlimit(0, static_cast<int>(fftSizes.size()) - 1,
@@ -149,6 +147,13 @@ void PluginProcessor::requestOfflineAnalysis(const size_t columnCount, const boo
         // Keep their worker/result owned by the processor, including when a
         // renderer is removed and reattached without a media edit.
         request.useHostTakeChoices = true;
+        for (auto& choice : request.sourceChoices)
+        {
+            // The offline worker selects takes by number. REAPER's active
+            // take and its label only describe the current playback choice.
+            choice.activeTake = false;
+            choice.sourceName.clear();
+        }
         hostAnalysisWorker.request(std::move(request), shouldForceRefresh);
         return;
     }
@@ -255,14 +260,30 @@ int PluginProcessor::getOfflineTrackNumber() const
 
 juce::String PluginProcessor::getOfflineTrackName() const
 {
-    if (! isOfflineMonitorLocation())
-        return "CURRENT";
+    if (isOfflineMonitorLocation())
     {
-        const juce::ScopedLock scopedLock(offlineSelectionLock);
-        if (offlineAnalysisSourcesInitialised)
-            return offlineAnalysisTrackName;
+        {
+            const juce::ScopedLock scopedLock(offlineSelectionLock);
+            if (offlineAnalysisSourcesInitialised)
+                return offlineAnalysisTrackName;
+        }
+        return monitorHostBridge.getTrackName();
     }
-    return monitorHostBridge.getTrackName();
+
+    if (auto* view = getClipAnalysisView(*this))
+        if (auto name = view->getTrackName(); name.isNotEmpty())
+            return name;
+
+    if (auto name = reaperHostBridge.getTrackName(); name.isNotEmpty())
+        return name;
+    if (auto* renderer = getEditorRenderer<ana::offline::EditorRenderer>())
+        if (auto name = renderer->getTrackName(); name.isNotEmpty())
+            return name;
+    if (auto* renderer = getPlaybackRenderer<ana::offline::PlaybackRenderer>())
+        if (auto name = renderer->getTrackName(); name.isNotEmpty())
+            return name;
+
+    return "CURRENT";
 }
 
 void PluginProcessor::setOfflineMonitorLocation(const bool requestedMonitor)
@@ -351,7 +372,8 @@ void PluginProcessor::setOfflineKeepSecondTake(const bool keep)
     if (!juce::approximatelyEqual(parameter->getValue(), normalized)) parameter->setValueNotifyingHost(normalized);
     if (offlineKeepSecondTake.exchange(keep, std::memory_order_acq_rel) == keep)
         return;
-    if (isOfflineMonitorLocation())
+    parameters.state.setProperty(offlineTakeNumberStateKey, getSelectedOfflineTakeNumber(), nullptr);
+    if (isOfflineMode())
         forceOfflineRefresh();
 }
 
@@ -363,8 +385,7 @@ juce::String PluginProcessor::getSelectedOfflineSourceId() const
 
 int PluginProcessor::getSelectedOfflineTakeNumber() const noexcept
 {
-    const juce::ScopedLock scopedLock(offlineSelectionLock);
-    return selectedOfflineTakeNumber;
+    return isOfflineKeepSecondTake() ? 2 : 1;
 }
 
 void PluginProcessor::setSelectedOfflineSourceId(const juce::String& sourceId)
@@ -384,17 +405,7 @@ void PluginProcessor::setSelectedOfflineSourceId(const juce::String& sourceId)
 
 void PluginProcessor::setSelectedOfflineTakeNumber(const int takeNumber)
 {
-    const auto validTakeNumber = juce::jlimit(1, 2, takeNumber);
-    {
-        const juce::ScopedLock scopedLock(offlineSelectionLock);
-        if (selectedOfflineTakeNumber == validTakeNumber)
-            return;
-        selectedOfflineTakeNumber = validTakeNumber;
-    }
-
-    parameters.state.setProperty(offlineTakeNumberStateKey, validTakeNumber, nullptr);
-    if (! isOfflineMonitorLocation())
-        forceOfflineRefresh();
+    setOfflineKeepSecondTake(takeNumber >= 2);
 }
 
 void PluginProcessor::requestOfflineRefresh()

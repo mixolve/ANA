@@ -53,6 +53,12 @@ public:
         repaintSnapshots();
         return removed;
     }
+    bool moveSnapshotSlot(size_t from, size_t to)
+    {
+        if (!snapshots.moveSnapshotSlot(from, to)) return false;
+        repaintSnapshots();
+        return true;
+    }
     bool captureSnapshot(size_t i)
     {
         snapshots.synchroniseState();

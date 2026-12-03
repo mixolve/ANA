@@ -39,6 +39,11 @@ EditorView::~EditorView()
 
 void EditorView::attachStateProcessor(PluginProcessor& processor)
 {
+    // REAPER keeps the FX state on the track or take that owns the instance.
+    // Its ARA selection must not restore a different clip's editor state.
+    if (juce::PluginHostType().isReaper())
+        return;
+
     stateProcessor = &processor;
     if (initialClipState.isEmpty())
         processor.getStateInformation(initialClipState);
@@ -169,6 +174,27 @@ std::vector<SourceChoice> EditorView::getSourceChoices() const
     return sourceChoiceCache.get(lock, [this] { return makeSourceChoices(collectReadableRegions()); });
 }
 
+juce::String EditorView::getTrackName() const
+{
+    const auto readLock = lock.tryProcessingReadLock();
+    if (!readLock.isLocked()) return cachedTrackName;
+
+    const juce::ScopedLock guard(selectionLock);
+    if (!selectedRegions.empty())
+    {
+        // Only dereference selections that still belong to the current document.
+        auto regions = collectAnalysisRegions(getDocumentController(), {});
+        std::erase_if(regions, [this](const auto* region)
+        { return std::find(selectedRegions.begin(), selectedRegions.end(), region) == selectedRegions.end(); });
+        cachedTrackName = getUnambiguousTrackName(regions);
+    }
+    else if (auto* document = getDocumentController()->getDocument())
+        cachedTrackName = getUnambiguousTrackName({}, document->getRegionSequences<juce::ARARegionSequence>());
+    else
+        cachedTrackName.clear();
+    return cachedTrackName;
+}
+
 std::vector<juce::ARAPlaybackRegion*> EditorView::collectReadableRegions() const
 {
     auto regions = collectAnalysisRegions(getDocumentController(), {});
@@ -269,6 +295,14 @@ std::vector<offline::SourceChoice> EditorRenderer::getSourceChoices() const
     {
         return makeSourceChoices(collectPlaybackRegions());
     });
+}
+
+juce::String EditorRenderer::getTrackName() const
+{
+    const auto readLock = lock.tryProcessingReadLock();
+    if (readLock.isLocked())
+        cachedTrackName = getUnambiguousTrackName(getPlaybackRegions(), getRegionSequences());
+    return cachedTrackName;
 }
 
 std::vector<juce::ARAPlaybackRegion*> EditorRenderer::collectPlaybackRegions() const

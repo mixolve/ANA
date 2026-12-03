@@ -12,7 +12,6 @@
 #include <utility>
 
 using ana::settings_detail::sectionKeys;
-using ana::settings_detail::isModuleCollapsed;
 
 namespace
 {
@@ -46,9 +45,8 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
                           return juce::String(names[static_cast<size_t>(juce::jlimit(0, 2, juce::roundToInt(value)))]);
                       }),
       screensaverControl(processorRef.getParameters(),PluginProcessor::screensaverParameterId,"SCREEN\nSAVER",[](double v) { return v>=0.5?juce::String("ON"):juce::String("OFF"); }),
-      dockCountControl(processorRef.getParameters(),PluginProcessor::dockCountParameterId,"DOCK\nCOUNT",[](double value) { return juce::String(juce::roundToInt(value)); }),
+      dockSizeControl(processorRef.getParameters(),PluginProcessor::dockCountParameterId,"DOCK\nSIZE",[](double value) { return juce::String(juce::roundToInt(value)); }),
       oscPanel(processorRef),
-      slotsPanel(processorRef.getHostSlots()),
       scopSettings(processorRef),
       specSettings(processorRef, false),
       specMapSettings(processorRef, true),
@@ -60,45 +58,45 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
     getProperties().set("emptyEditorBackground",true);
     setOpaque(true);
     settingsContent.getProperties().set("emptyEditorBackground", true);
-    settingsContent.onToggle=[this](int section)
-    {
-        oscPanel.dismissEditor(); slotsPanel.cancelMove();
-    if (animationContent!=nullptr) animationContent->cancelEditors();
-        auto& state=processor.getParameters().state;
-        const auto key=section==1?juce::Identifier("ana.settings.unit.collapsed")
-            :section==10?juce::Identifier("ana.settings.unit.main.collapsed")
-            :section==14?juce::Identifier("ana.settings.unit.animation.collapsed")
-            :section==13?juce::Identifier("ana.settings.unit.snapshots.collapsed")
-            :section==11?juce::Identifier("ana.settings.unit.osc.collapsed")
-            :section==12?juce::Identifier("ana.settings.unit.slots.collapsed")
-            :section==2?juce::Identifier("ana.settings.module.collapsed")
-            :ana::settings_detail::moduleCollapseKey(sectionKeys[static_cast<size_t>(section-3)]);
-        const bool moduleHeader = section >= 3 && section < 3 + static_cast<int>(sectionKeys.size());
-        const bool collapsed = moduleHeader ? isModuleCollapsed(state, sectionKeys[static_cast<size_t>(section-3)])
-            : bool(state.getProperty(key, section==11 || section==12 || section==14));
-        state.setProperty(key,!collapsed,nullptr);
-        resized(); settingsContent.repaint();
-    };
     settingsViewport.getProperties().set("emptyEditorBackground", true);
     settingsViewport.setViewedComponent(&settingsContent, false);
-    settingsViewport.setScrollBarsShown(false, false, true, false);
+    settingsViewport.setScrollBarsShown(false, false, false, false);
+    settingsViewport.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);
+    settingsViewport.onViewChanged = [this] { if (onScrollChanged) onScrollChanged(); };
     settingsViewport.setWantsKeyboardFocus(false);
     settingsViewport.setMouseClickGrabsKeyboardFocus(false);
     addAndMakeVisible(settingsViewport);
 
-    trackInfo.setName("unit.main.track-info");
-    trackInfo.setFont(ana::ui::makeFont());
-    trackInfo.setJustificationType(juce::Justification::centred);
-    trackInfo.setMinimumHorizontalScale(1.0f);
-    trackInfo.setColour(juce::Label::textColourId, ana::ui::white);
-    trackInfo.setColour(juce::Label::backgroundColourId, ana::ui::dark);
-    trackInfo.setColour(juce::Label::outlineColourId, ana::ui::light);
-    trackInfo.setDrawBackground(true);
-    trackInfo.setBorderSize(juce::BorderSize<int>(1, ana::ui::gap.pixels(), 1, ana::ui::gap.pixels()));
-    trackInfo.getProperties().set("dockAllowed", false);
-    settingsContent.addAndMakeVisible(trackInfo);
+    addAndMakeVisible(search);
+    search.onLayoutChanged = [this] { resized(); };
+    search.onEditingChanged = [this](bool editing)
+    { if (onTextEditingChanged) onTextEditingChanged(editing); };
+    search.onChoose = [this](ana::ui::SettingsSearch::Result result)
+    { if (onSearchResult) onSearchResult(std::move(result)); };
+    search.getCandidates = [this]
+    {
+        using Search = ana::ui::SettingsSearch;
+        std::vector<Search::Result> results;
+        for (const auto& row : settingsRows)
+        {
+            if (row == nullptr) continue;
+            const auto path = row->getName();
+            results.push_back({path, path, &row->scrollTarget()});
+            for (auto* control : row->getControls())
+                if (!control->getBounds().isEmpty()) Search::appendControls(results, *control, path);
+        }
+        if (appendPageSearchResults) appendPageSearchResults(results);
+        return results;
+    };
     setTrackInfo(processor.getOfflineTrackNumber(), processor.getOfflineTrackName());
     settingsContent.addAndMakeVisible(freezeControl);
+    settingsContent.addAndMakeVisible(alwaysOnTopControl);
+    alwaysOnTopControl.setClickingTogglesState(true);
+    alwaysOnTopControl.onClick = [this]
+    {
+        processor.getParameters().state.setProperty("ana.settings.alwaysOnTop", alwaysOnTopControl.getToggleState(), nullptr);
+        if (onAlwaysOnTopChanged) onAlwaysOnTopChanged();
+    };
     overallFullControl.setName("scop.overall-full");
     scopClearControl.setName("scop.clear");
     settingsContent.addAndMakeVisible(overallFullControl);
@@ -124,15 +122,68 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
     settingsContent.addAndMakeVisible(compensationControl);
     compensationControl.setFixedBinding(true);
     settingsContent.addAndMakeVisible(screensaverControl);
-    settingsContent.addAndMakeVisible(dockCountControl);
-    dockCountControl.setFixedBinding(true);
-    dockCountControl.setDiscreteSteps(16);
+    using namespace ana::ui::square;
+    windowWidthSlider.setRange(minimumSettingsColumns, maximumSettingsColumns, 1.0);
+    windowWidthSlider.setDoubleClickReturnValue(true, columns);
+    windowWidthControl.setSquareStyle([] { return juce::String("WINDOW\nWIDTH"); });
+    windowWidthControl.setDiscreteChoiceCount(maximumSettingsColumns - minimumSettingsColumns + 1);
+    windowWidthControl.setNumericControlEnabled(false);
+    windowWidthControl.setName("settings.window-width");
+    windowWidthSlider.textFromValueFunction = [](double value) { return juce::String(juce::roundToInt(value)); };
+    windowWidthSlider.onValueChange = [this]
+    {
+        processor.getParameters().state.setProperty(settingsColumnsKey, juce::roundToInt(windowWidthSlider.getValue()), nullptr);
+    };
+    windowWidthControl.onChoiceClicked = [this](int direction)
+    {
+        constexpr int count = maximumSettingsColumns - minimumSettingsColumns + 1;
+        const auto index = juce::roundToInt(windowWidthSlider.getValue()) - minimumSettingsColumns;
+        windowWidthSlider.setValue(minimumSettingsColumns + (index + direction + count) % count, juce::sendNotificationSync);
+    };
+    windowWidthControl.onResetRequested = [this] { windowWidthSlider.setValue(columns, juce::sendNotificationSync); };
+    settingsContent.addAndMakeVisible(windowWidthControl);
+    settingsContent.addAndMakeVisible(dockSizeControl);
+    dockSizeControl.setFixedBinding(true);
+    dockSizeControl.setDiscreteSteps(16);
     settingsContent.addAndMakeVisible(oscPanel);
-    settingsContent.addAndMakeVisible(slotsPanel);
+    settingsContent.addAndMakeVisible(slotsControl);
+    slotsControl.setSquareRailVisible(true);
+    slotsControl.onClick = [this] { if (onOpenSlots) onOpenSlots(); };
+    settingsContent.addAndMakeVisible(snapshotsControl);
+    snapshotsControl.setSquareRailVisible(true);
+    snapshotsControl.onClick = [this] { if (onOpenSnapshots) onOpenSnapshots(); };
     screensaverControl.setFixedBinding(true);
     oscPanel.onTextEditingChanged=[this](bool editing) { if(onTextEditingChanged) onTextEditingChanged(editing); };
     settingsContent.addAndMakeVisible(modeControl);
     settingsContent.addAndMakeVisible(displayControl);
+    takeSlider.setRange(1, 2, 1);
+    takeControl.setSquareStyle([] { return juce::String("TAKE"); });
+    takeControl.setSlotIndicatorVisible(false);
+    takeControl.setNumericControlEnabled(false);
+    takeControl.setDiscreteChoiceCount(2);
+    takeControl.setInteractionEnabled(false);
+    takeControl.getProperties().set("dockAllowed", false);
+    takeControl.onChoiceClicked = [this](int)
+    {
+        const auto next = takeSlider.getValue() < 1.5 ? 2 : 1;
+        if (next == 1 ? firstTakeAvailable : secondTakeAvailable)
+            takeSlider.setValue(next, juce::sendNotificationSync);
+    };
+    takeSlider.onValueChange = [this]
+    {
+        const auto take = juce::roundToInt(takeSlider.getValue());
+        const auto selected = processor.getSelectedOfflineTakeNumber();
+        if (take == selected) return;
+        if (!(take == 1 ? firstTakeAvailable : secondTakeAvailable))
+        {
+            takeSlider.setValue(selected, juce::dontSendNotification);
+            takeControl.repaint();
+            return;
+        }
+        processor.setSelectedOfflineTakeNumber(take);
+        if (onTakeChanged) onTakeChanged();
+    };
+    settingsContent.addAndMakeVisible(takeControl);
     settingsContent.addAndMakeVisible(corrModeControl);
     modeControl.setFixedBinding(true);
     displayControl.setFixedBinding(true);
@@ -483,7 +534,7 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
             onResetRequested(control);
     };
     for (auto* control : std::to_array<ParameterControl*>({
-             &dockCountControl, &compensationControl, &scopSettings.styleControl, &scopSettings.opacityControl, &scopSettings.slopeControl, &scopSettings.timeControl,
+             &dockSizeControl, &compensationControl, &scopSettings.styleControl, &scopSettings.opacityControl, &scopSettings.slopeControl, &scopSettings.timeControl,
              &scopSettings.timeNoteControl, &scopSettings.overallMonitorControl,
              &specSettings.monitorModeControl, &specSettings.fftSizeControl, &specSettings.fftOverlapControl, &specSettings.mapTimeOverlapControl,
              &specSettings.mapTimeControl, &specSettings.mapTimeNoteControl,
@@ -617,12 +668,22 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
     specMapSettings.mapTimeBaseButton.setButtonText("TIME-BASE");
     scopSettings.timeBaseButton.setClickingTogglesState(true);
     specMapSettings.mapTimeBaseButton.setClickingTogglesState(true);
-    settingsViewport.setScrollBarsShown(true,false);
-    settingsViewport.setScrollBarThickness(12);
+    alwaysOnTopControl.setSlotIndicatorVisible(false);
+    slotsControl.setSlotIndicatorVisible(false);
+    snapshotsControl.setSlotIndicatorVisible(false);
+    windowWidthControl.setSlotIndicatorVisible(false);
 
     for (size_t index = 0; index < processor.getCrossoverCount(); ++index)
         constrainFrequency(index);
 
+    const std::array<const char*, firstModuleRow> unitRows { "MAIN", "ANIM" };
+    for (size_t index = 0; index < settingsRows.size(); ++index)
+    {
+        const auto name = index < firstModuleRow ? unitRows[index]
+            : ana::settings_detail::sectionTitles[index - firstModuleRow];
+        settingsRows[index] = std::make_unique<SettingsRow>(name);
+        settingsContent.addAndMakeVisible(*settingsRows[index]);
+    }
     refreshExternalState();
     settingsContent.addMouseListener(this, true);
     startTimerHz(15);
@@ -671,19 +732,7 @@ void SettingsPanel::mouseDown(const juce::MouseEvent& event)
 void SettingsPanel::timerCallback()
 {
     refreshExternalState();
-    const auto& state=processor.getParameters().state;
-    juce::String signature=juce::String(int(bool(state.getProperty("ana.settings.unit.collapsed",false))))
-        +juce::String(int(bool(state.getProperty("ana.settings.unit.main.collapsed",false))))
-        +juce::String(int(bool(state.getProperty("ana.settings.unit.animation.collapsed",true))))
-        +juce::String(int(bool(state.getProperty("ana.settings.unit.snapshots.collapsed",false))))
-        +juce::String(int(bool(state.getProperty("ana.settings.unit.osc.collapsed",true))))
-        +juce::String(int(bool(state.getProperty("ana.settings.unit.slots.collapsed",true))))
-        +juce::String(int(bool(state.getProperty("ana.settings.module.collapsed",false))));
-    for(auto* name:sectionKeys)
-        signature+=juce::String(int(isModuleCollapsed(state, name)));
-    if(signature!=collapseSignature || getCorrSettingsMode()!=laidOutCorrMode) resized();
-    // Child controls invalidate themselves; repainting the whole tree would
-    // redraw every slot even when only one control changes.
+    if (getCorrSettingsMode() != laidOutCorrMode) resized();
 }
 
 void SettingsPanel::changeCrossoverCount(const int delta)
@@ -723,8 +772,20 @@ void SettingsPanel::constrainFrequency(const size_t crossoverIndex)
                     juce::sendNotificationSync);
 }
 
+bool SettingsPanel::isAlwaysOnTopRequested() const
+{
+    return bool(processor.getParameters().state.getProperty("ana.settings.alwaysOnTop", false));
+}
+
+int SettingsPanel::getScrollMaximum() const
+{
+    return juce::jmax(0, settingsContent.getHeight() - settingsViewport.getHeight());
+}
+
 void SettingsPanel::refreshExternalState()
 {
+    windowWidthSlider.setValue(ana::ui::square::settingsColumns(processor.getParameters().state), juce::dontSendNotification);
+    alwaysOnTopControl.setToggleState(isAlwaysOnTopRequested(), juce::dontSendNotification);
     scopSettings.equalHeightButton.setToggleState(processor.areScopBandsEqualHeight(),juce::dontSendNotification);
     scopSettings.linkedNormalizeButton.setToggleState(processor.isScopLinkedNormalized(),juce::dontSendNotification);
     const bool realtime = !processor.isOfflineMode();
@@ -862,15 +923,20 @@ void SettingsPanel::refreshExternalState()
     refreshVisibilityLayout();
 }
 
-juce::Identifier SettingsPanel::moduleCollapseKey() const
+juce::Array<juce::Component*> SettingsPanel::settingsControls() const
 {
-    const auto name=analyzerPage==ana::AnalyzerPage::spec?"spec":analyzerPage==ana::AnalyzerPage::corr?"corr":analyzerPage==ana::AnalyzerPage::lvls?"lvls":"scop";
-    return juce::Identifier("ana.settings.module."+juce::String(name)+".collapsed");
+    juce::Array<juce::Component*> result;
+    for (auto* child : settingsContent.getChildren())
+        if (auto* row = dynamic_cast<SettingsRow*>(child))
+            result.addArray(row->getControls());
+        else
+            result.add(child);
+    return result;
 }
 
 void SettingsPanel::refreshVisibilityLayout()
 {
-    const auto& children=settingsContent.getChildren();
+    const auto children=settingsControls();
     auto changed=layoutVisibility.size()!=static_cast<size_t>(children.size());
     layoutVisibility.resize(static_cast<size_t>(children.size()));
     for(int index=0;index<children.size();++index)
@@ -896,9 +962,10 @@ void SettingsPanel::setActionStates(bool frozen, bool fullSource, bool realtime,
 
 void SettingsPanel::dismissParameterEditors()
 {
-    oscPanel.dismissEditor(); slotsPanel.cancelMove();
+    search.finishEdit();
+    oscPanel.dismissEditor();
     if (animationContent!=nullptr) animationContent->cancelEditors();
-    for (auto* child : settingsContent.getChildren())
+    for (auto* child : settingsControls())
         if (auto* parameter = dynamic_cast<ParameterControl*>(child))
             parameter->cancelPendingEditor();
 }
@@ -933,7 +1000,19 @@ void SettingsPanel::configureControl(juce::Component* child)
             child->repaint();
         };
         if(auto* control=dynamic_cast<ParameterControl*>(child)) { control->setSquareStyle(true); control->setMarking(selected,toggle); }
-        if(auto* button=dynamic_cast<ControlButton*>(child)) { button->bindHostSlots(&processor.getHostSlots(),[button] { return button->getProperties()["oscParameterId"].toString(); }); button->setSquareStyle(true); button->isMarked=selected; button->onMark=toggle; }
+        if (auto* button = dynamic_cast<ControlButton*>(child))
+        {
+            button->bindHostSlots(&processor.getHostSlots(), [button] { return button->getProperties()["oscParameterId"].toString(); });
+            button->setSquareStyle(true);
+            button->isMarked = selected;
+            button->onMark = toggle;
+            if (button->getClickingTogglesState() && button->getProperties()["oscParameterId"].toString().isNotEmpty())
+                button->onResetRequested = [this, button]
+                {
+                    if (auto* parameter = processor.getParameters().getParameter(button->getProperties()["oscParameterId"].toString()))
+                        button->setToggleState(parameter->getDefaultValue() >= 0.5f, juce::sendNotificationSync);
+                };
+        }
         if(auto* value=dynamic_cast<NumericValueBox*>(child)) { value->isMarked=selected; value->onMark=toggle; }
 }
 
@@ -956,47 +1035,30 @@ void SettingsPanel::attachMainControl(ControlButton& control, int index, bool al
     resized();
 }
 
-void SettingsPanel::attachSnapshotsContent(juce::Component& content, int preferredHeight,
-                                           const juce::Array<juce::Component*>& dockControls)
+void SettingsPanel::setSnapshotDockControls(const juce::Array<juce::Component*>& controls)
 {
-    if (snapshotsContent == &content)
-    {
-        setSnapshotsPreferredHeight(preferredHeight);
-        return;
-    }
-    detachSnapshotsContent();
-    snapshotsContent = &content;
-    snapshotsPreferredHeight = juce::jmax(64, preferredHeight);
-    snapshotDockControls = dockControls;
+    snapshotDockControls = controls;
     for (auto* control : snapshotDockControls)
         if (control != nullptr) configureControl(control);
-    settingsContent.addAndMakeVisible(content);
-    resized();
 }
 
-void SettingsPanel::detachSnapshotsContent()
+void SettingsPanel::setTakeChoices(bool firstAvailable, bool secondAvailable, int selected)
 {
-    if (snapshotsContent == nullptr) return;
-    snapshotDockControls.clear();
-    settingsContent.removeChildComponent(snapshotsContent);
-    snapshotsContent = nullptr;
-    resized();
-}
-
-void SettingsPanel::setSnapshotsPreferredHeight(int preferredHeight)
-{
-    preferredHeight = juce::jmax(64, preferredHeight);
-    if (snapshotsPreferredHeight == preferredHeight) return;
-    snapshotsPreferredHeight = preferredHeight;
-    if (snapshotsContent != nullptr) resized();
+    firstTakeAvailable = firstAvailable;
+    secondTakeAvailable = secondAvailable;
+    takeControl.setInteractionEnabled(selected == 1 ? secondAvailable : firstAvailable);
+    if (!takeControl.isDiscreteGestureActive() && juce::roundToInt(takeSlider.getValue()) != selected)
+    {
+        takeSlider.setValue(selected, juce::dontSendNotification);
+        takeControl.repaint();
+    }
 }
 
 void SettingsPanel::setTrackInfo(int trackNumber, const juce::String& trackName)
 {
-    const auto text=juce::String(trackNumber).paddedLeft('0',3)+": "+trackName;
-    if (trackInfo.getText()==text) return;
-    trackInfo.setText(text,juce::dontSendNotification);
-    trackInfo.setTooltip(text);
+    const auto text = trackNumber > 0 ? juce::String(trackNumber).paddedLeft('0', 3) + ": " + trackName
+                                      : trackName;
+    search.setEmptyLabel(text);
 }
 
 void SettingsPanel::attachAnimationContent(AnimationSettingsPanel& content)
@@ -1012,22 +1074,19 @@ void SettingsPanel::attachAnimationContent(AnimationSettingsPanel& content)
 void SettingsPanel::detachAnimationContent()
 {
     if (animationContent==nullptr) return;
-    settingsContent.removeChildComponent(animationContent);
+    if (auto* parent = animationContent->getParentComponent()) parent->removeChildComponent(animationContent);
     animationContent=nullptr;
     resized();
 }
 void SettingsPanel::openAnimationBlock()
 {
-    auto& state=processor.getParameters().state;
-    state.setProperty("ana.settings.unit.collapsed",false,nullptr);
-    state.setProperty("ana.settings.unit.animation.collapsed",false,nullptr);
-    resized();
-    if (animationContent!=nullptr) settingsViewport.setViewPosition(0,settingsContent.animationHeader.getY());
+    if (animationContent != nullptr)
+        setScrollPosition(settingsRows[animationRow]->getY());
 }
 
 juce::Array<juce::Component*> SettingsPanel::dockSources() const
 {
-    juce::Array<juce::Component*> result=settingsContent.getChildren();
+    auto result = settingsControls();
     if(animationContent!=nullptr) for(auto* control:animationContent->parameterControls()) result.add(control);
     for(auto* control:snapshotDockControls) if(control!=nullptr) result.add(control);
     return result;

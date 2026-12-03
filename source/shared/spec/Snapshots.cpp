@@ -124,6 +124,19 @@ bool SnapshotStore::removeSnapshotSlot(const size_t snapshotIndex)
     return true;
 }
 
+bool SnapshotStore::moveSnapshotSlot(size_t from, size_t to)
+{
+    synchroniseState();
+    if (from == to || from >= snapshots.size() || to >= snapshots.size()) return false;
+
+    const auto source = snapshots.begin() + static_cast<std::ptrdiff_t>(from);
+    const auto destination = snapshots.begin() + static_cast<std::ptrdiff_t>(to);
+    if (source < destination) std::rotate(source, source + 1, destination + 1);
+    else std::rotate(destination, source, source + 1);
+    persistState();
+    return true;
+}
+
 void SnapshotStore::setSnapshotVisible(const size_t snapshotIndex, const bool shouldBeVisible)
 {
     synchroniseState();

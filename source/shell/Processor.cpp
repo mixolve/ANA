@@ -296,8 +296,8 @@ void PluginProcessor::getStateInformation(juce::MemoryBlock& destination)
     {
         const juce::ScopedLock scopedLock(offlineSelectionLock);
         state.setProperty(offlineSourceStateKey, selectedOfflineSourceId, nullptr);
-        state.setProperty(offlineTakeNumberStateKey, selectedOfflineTakeNumber, nullptr);
     }
+    state.setProperty(offlineTakeNumberStateKey, getSelectedOfflineTakeNumber(), nullptr);
     const auto editorWidth = lastEditorWidth.load(std::memory_order_relaxed);
     const auto editorHeight = lastEditorHeight.load(std::memory_order_relaxed);
 
@@ -345,14 +345,17 @@ void PluginProcessor::setStateInformation(const void* data, const int sizeInByte
                 const juce::ScopedLock scopedLock(offlineSelectionLock);
                 selectedOfflineSourceId = parameters.state.getProperty(
                     offlineSourceStateKey, juce::String()).toString();
-                selectedOfflineTakeNumber = juce::jlimit(1, 2, static_cast<int>(parameters.state.getProperty(
-                    offlineTakeNumberStateKey, 1)));
             }
             const auto monitor = parameters.getParameter(offlineMonitorParameterId)->getValue() >= 0.5f;
             offlineAutomaticRefresh.store(static_cast<bool>(parameters.state.getProperty(
                 offlineAutomaticRefreshStateKey, true)), std::memory_order_release);
-            const auto keepTake = parameters.getParameter(offlineKeepTakeParameterId)->getValue() >= 0.5f;
+            const auto savedKeepSecond = parameters.getParameter(offlineKeepTakeParameterId)->getValue() >= 0.5f;
+            // Older projects saved independent TRACK and MONITOR choices. Keep
+            // the selection of the mode the project was saved in.
+            const auto keepTake = monitor ? savedKeepSecond
+                : static_cast<int>(parameters.state.getProperty(offlineTakeNumberStateKey, savedKeepSecond ? 2 : 1)) == 2;
             offlineKeepSecondTake.store(keepTake, std::memory_order_release);
+            parameters.state.setProperty(offlineTakeNumberStateKey, keepTake ? 2 : 1, nullptr);
             {
                 const juce::ScopedLock scopedLock(offlineSelectionLock);
                 offlineAnalysisSourcesInitialised = false;

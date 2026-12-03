@@ -79,19 +79,19 @@ struct AnimationSettingsPanel::Impl final : juce::Component
         }
     }
     void paint(juce::Graphics& g) override { g.fillAll(ana::ui::square::panelBackground); }
-    int gridHeight() const
+    int preferredWidth() const
     {
-        int count=0; for(const auto& control:controls) if(control->isVisible()) ++count;
-        const int rows=(count+ana::ui::square::columns-1)/ana::ui::square::columns;
-        return rows*ana::ui::square::size+juce::jmax(0,rows-1)*ana::ui::square::spacing;
+        const auto count = std::count_if(controls.begin(), controls.end(),
+            [](const auto& control) { return control->isVisible(); });
+        using namespace ana::ui::square;
+        return count > 0 ? static_cast<int>(count) * (size + spacing) - spacing : 0;
     }
-    int preferredHeight() const { return gridHeight(); }
     void resized() override
     {
         using namespace ana::ui::square;
         int index=0;
         for(auto& control:controls)
-            if(control->isVisible()) { control->setBounds(index%columns*(size+spacing),index/columns*(size+spacing),size,size); ++index; }
+            if(control->isVisible()) { control->setBounds(index*(size+spacing),0,size,size); ++index; }
             else control->setBounds({});
     }
     AnimationSettingsPanel& owner;
@@ -109,7 +109,7 @@ void AnimationSettingsPanel::resized() { impl->setBounds(getLocalBounds()); }
 bool AnimationSettingsPanel::keyPressed(const juce::KeyPress& key) { if(key!=juce::KeyPress::escapeKey || !onClose) return false; onClose(); return true; }
 void AnimationSettingsPanel::setActive(bool active) { if(active) grabKeyboardFocus(); }
 void AnimationSettingsPanel::cancelEditors() { for(auto& control:impl->controls) control->cancelPendingEditor(); }
-int AnimationSettingsPanel::preferredEmbeddedHeight(int) const { return impl->preferredHeight(); }
+int AnimationSettingsPanel::preferredEmbeddedWidth() const { return impl->preferredWidth(); }
 std::vector<ParameterControl*> AnimationSettingsPanel::parameterControls() const
 { std::vector<ParameterControl*> result; for(auto& control:impl->controls) result.push_back(control.get()); return result; }
 void AnimationSettingsPanel::paintOverChildren(juce::Graphics& g) { NumericValueBox::paintRangeIndicators(g,*this); }

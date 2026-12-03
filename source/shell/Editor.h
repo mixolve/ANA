@@ -5,6 +5,7 @@
 #include "shared/shell/ViewportOverflow.h"
 #include "shared/corr/View.h"
 #include "shared/shell/Controls.h"
+#include "shared/shell/ControlHelp.h"
 #include "shared/shell/ParameterControl.h"
 #include "shared/shell/AboutPopup.h"
 #include "shared/lvls/View.h"
@@ -77,12 +78,6 @@ private:
     std::string dockScreensetId;
     void showAnalyzerPage(ana::AnalyzerPage page, bool shouldShowSettings);
     juce::String getActiveSettingsViewMode() const;
-    void showChoicePrompt(juce::Rectangle<int> anchorBounds,
-                          juce::StringArray choices,
-                          int selectedIndex,
-                          std::function<void(int)> onSelect,
-                          std::vector<bool> enabledChoices = {});
-    void dismissChoicePrompt();
     void showAboutPopup();
     void dismissAboutPopup();
     void showAnimation(bool active);
@@ -92,7 +87,6 @@ private:
     void mouseDown(const juce::MouseEvent& event) override;
     void mouseDrag(const juce::MouseEvent& event) override;
     void mouseUp(const juce::MouseEvent& event) override;
-    void showOfflineTakePrompt();
     void refreshOfflineSelectionButtons();
     void refreshOfflineActionControls();
     void refreshOfflineUpdateStatus();
@@ -108,7 +102,7 @@ private:
     CorrView corrDisplay;
     LvlsView lvlsDisplay;
     ControlButton updateButton { "UD" };
-    std::unique_ptr<ChoicePopup> choicePrompt;
+    ana::ui::ControlHelp controlHelp;
     std::unique_ptr<AboutPopup> aboutPopup;
     std::unique_ptr<SettingsWindow> settingsWindow;
     std::unique_ptr<SnapshotsWindowContent> snapshotsContent;
@@ -124,10 +118,8 @@ private:
     std::unique_ptr<juce::Component> bottomEdgeResizer;
 
     ControlButton locationButton { "MONITOR" };
-    ControlButton takeButton { "TAKE" };
     ControlButton keepSecondTakeButton { "KEEP\nSECOND" };
     ControlButton refreshButton { "REFRESH" };
-    std::vector<ana::offline::SourceChoice> offlineSourceChoices;
     bool displayedOffline = false;
     bool displayedModeAvailable = false;
     bool offlineActionControlsInitialized = false;

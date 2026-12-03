@@ -7,6 +7,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 class LongPressGesture final : private juce::Timer
@@ -83,6 +84,8 @@ public:
         hover.inherit(false);
         repaint();
     }
+    void setDrawOutline(bool enabled) { drawOutline = enabled; repaint(); }
+    void setHoverWhenReadOnly(bool enabled) { hoverWhenReadOnly = enabled; }
     void setHideWhenEmpty(const bool shouldHide) noexcept
     {
         hideWhenEmpty = shouldHide;
@@ -110,6 +113,8 @@ private:
     bool marqueePending = false;
     int textVerticalOffset = 0;
     bool drawBackground = true;
+    bool drawOutline = true;
+    bool hoverWhenReadOnly = false;
     bool hoverEnabled = true;
     bool hideWhenEmpty = false;
 };
@@ -127,11 +132,18 @@ public:
     {
         if (interactionEnabled == enabled) return;
         interactionEnabled=enabled;
-        if(!enabled) { clickHeld=false; clickFlash=false; }
+        if(!enabled) { resetHold.cancel(); clickHeld=false; clickFlash=false; }
         repaint();
     }
     bool isInteractionEnabled() const { return interactionEnabled; }
-    void setSquareStyle(bool enabled) { squareStyle=enabled; resized(); repaint(); }
+    void setSquareStyle(bool enabled)
+    {
+        squareStyle = enabled;
+        if (enabled && !squareHover.has_value()) squareHover.emplace(*this, true);
+        if (!enabled) squareHover.reset();
+        resized();
+        repaint();
+    }
     void setSquareRailVisible(bool visible) { squareRailVisible=visible; repaint(); }
     bool hasSquareRail() const { return squareRailVisible || getClickingTogglesState(); }
     void resized() override { slotIndicator.layout(getLocalBounds(),squareStyle && bottomSlotVisible); }
@@ -141,13 +153,18 @@ public:
     std::function<juce::String()> valueTextProvider;
     std::function<bool()> isMarked;
     std::function<void()> onMark;
+    std::function<void()> onResetRequested;
     void setDrawBorder(bool shouldDraw) noexcept { drawBorder = shouldDraw; repaint(); }
     void setTextHorizontalInset(int inset) { textHorizontalInset=juce::jmax(0,inset); repaint(); }
     void mouseDown(const juce::MouseEvent& event) override;
+    void mouseDrag(const juce::MouseEvent& event) override;
     void mouseUp(const juce::MouseEvent& event) override;
 
 private:
     void timerCallback() override;
+    juce::Rectangle<int> squareCaptionBounds() const
+    { return ana::ui::square::textBounds(getLocalBounds(), hasSquareRail(), bottomSlotVisible); }
+    ana::ui::square::ResetHold resetHold { *this };
     SlotIndicator slotIndicator;
     int textHorizontalInset=8;
     bool interactionEnabled=true;
@@ -158,7 +175,9 @@ private:
     bool marqueePending = false;
     bool drawBorder = true;
     bool squareStyle = false, squareRailVisible = false, marking = false;
-    double squareHoverAt = 0.0;
+    std::optional<ana::ui::square::Hover> squareHover;
+    ana::ui::square::Hover markerHover { *this };
+    ana::ui::square::CaptionClock captionClock;
 };
 
 class SliderLookAndFeel final : public juce::LookAndFeel_V4

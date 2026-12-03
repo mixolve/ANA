@@ -94,6 +94,42 @@ void enableAuxiliaryMouseMoveEvents(juce::Component& component)
     }
 }
 
+bool auxiliaryWindowIsUnderPointer(juce::Component& component)
+{
+    auto* window = nativeWindowFor(component);
+    return window != nil && window.visible
+        && [NSWindow windowNumberAtPoint:NSEvent.mouseLocation belowWindowWithWindowNumber:0] == window.windowNumber;
+}
+
+void* installAuxiliaryReturnShortcut(juce::Component& component, std::function<bool()> onReturn)
+{
+    const juce::Component::SafePointer<juce::Component> target(&component);
+    id monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+        handler:^NSEvent*(NSEvent* event)
+        {
+            constexpr auto modifiers = NSEventModifierFlagShift | NSEventModifierFlagControl
+                | NSEventModifierFlagOption | NSEventModifierFlagCommand;
+            // The auxiliary peer normally passes keystrokes to the host.
+            if ((event.keyCode != 36 && event.keyCode != 76) || (event.modifierFlags & modifiers) != 0
+                || event.isARepeat || target == nullptr || !target->isShowing())
+                return event;
+            auto* window = nativeWindowFor(*target);
+            if (window == nil || (event.window != window && !auxiliaryWindowIsUnderPointer(*target)))
+                return event;
+            if (event.window != window && [event.window.firstResponder isKindOfClass:[NSTextView class]])
+                return event;
+            return onReturn() ? nil : event;
+        }];
+    return [monitor retain];
+}
+
+void removeAuxiliaryReturnShortcut(void* monitor)
+{
+    if (monitor == nullptr) return;
+    [NSEvent removeMonitor:static_cast<id>(monitor)];
+    [static_cast<id>(monitor) release];
+}
+
 void matchAuxiliaryWindowLevel(juce::Component& component, juce::Component& owner)
 {
     auto* window = nativeWindowFor(component);

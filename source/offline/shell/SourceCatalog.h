@@ -13,6 +13,9 @@ std::vector<juce::ARAPlaybackRegion*> collectAnalysisRegions(
     ARA::PlugIn::DocumentController* documentController,
     const std::vector<juce::ARAPlaybackRegion*>& rendererRegions);
 
+juce::String getUnambiguousTrackName(const std::vector<juce::ARAPlaybackRegion*>& regions,
+                                     const std::vector<juce::ARARegionSequence*>& sequences = {});
+
 std::vector<offline::SourceChoice> makeSourceChoices(
     const std::vector<juce::ARAPlaybackRegion*>& playbackRegions);
 

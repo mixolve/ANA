@@ -3,8 +3,9 @@
 #include "NumericTextRaster.h"
 #include "SquareControl.h"
 #include "SlotIndicator.h"
+#include <optional>
 
-class NumericValueBox final : public juce::Component, private juce::Slider::Listener, private juce::Timer
+class NumericValueBox final : public juce::Component, private juce::Slider::Listener
 {
 public:
     explicit NumericValueBox(juce::Slider& slider) : target(slider)
@@ -18,12 +19,25 @@ public:
     }
     ~NumericValueBox() override
     {
-        juce::Desktop::getInstance().removeGlobalMouseListener(&external);
+        if (!isSquare()) juce::Desktop::getInstance().removeGlobalMouseListener(&external);
         target.removeListener(this);
         hideEditor(true);
     }
     void setSquareStyle(std::function<juce::String()> title)
-    { idleText = std::move(title); resized(); repaint(); }
+    {
+        const auto wasSquare = isSquare();
+        idleText = std::move(title);
+        if (isSquare() != wasSquare)
+        {
+            auto& desktop = juce::Desktop::getInstance();
+            if (isSquare()) desktop.removeGlobalMouseListener(&external);
+            else desktop.addGlobalMouseListener(&external);
+        }
+        if (isSquare() && !squareHover.has_value()) squareHover.emplace(*this, true);
+        if (!isSquare()) squareHover.reset();
+        resized();
+        repaint();
+    }
     void bindHostSlots(HostSlots* slots,std::function<juce::String()> targetId) { slotIndicator.bind(slots,std::move(targetId)); }
     std::unique_ptr<NumericValueBox> createDockCopy()
     {
@@ -41,6 +55,28 @@ public:
     void setSquareFooterVisible(bool visible) { squareFooterVisible = visible; resized(); repaint(); }
     void setSquareDragScale(double scale) { squareDragScale = scale; }
     void setDiscreteChoiceCount(int count) { choiceCount=count; resized(); repaint(); }
+    void setDiscreteAction(const juce::String& title, std::function<void()> action)
+    {
+        target.setRange(0.0, 1.0, 1.0);
+        target.setValue(0.0, juce::dontSendNotification);
+        setSquareStyle([title] { return title; });
+        setNumericControlEnabled(false);
+        setDiscreteChoiceCount(2);
+        setSlotIndicatorVisible(false);
+        displayTextProvider = [] { return juce::String("OFF"); };
+        auto* slider = &target;
+        onChoiceClicked = [slider, action](int)
+        {
+            slider->setValue(0.0, juce::dontSendNotification);
+            if (action) action();
+        };
+        onDiscreteEdited = [slider, action]
+        {
+            const auto triggered = slider->getValue() >= 0.5;
+            slider->setValue(0.0, juce::dontSendNotification);
+            if (triggered && action) action();
+        };
+    }
     void setDragUnitStep(double step) { dragUnitStep = step; }
     std::function<void()> onInteractionBegin;
     std::function<void(int)> onChoiceClicked;
@@ -48,8 +84,9 @@ public:
     std::function<bool()> isMarked;
     std::function<void()> onMark;
     bool isSquare() const { return idleText != nullptr; }
+    juce::String getSquareCaption() const { return idleText ? idleText() : juce::String(); }
     bool isDiscreteGestureActive() const noexcept { return squareDrag.active() || pressed; }
-    void cancelGesture() { squareDrag.end(false); direct.end(); pressed=false; marking=false; }
+    void cancelGesture() { resetHold.cancel(); squareDrag.end(false); direct.end(); pressed=false; marking=false; }
     void setNumericControlEnabled(bool enabled) { numeric=enabled; resized(); repaint(); }
     // Disabling the parameter must not disable its independent SL assignment button.
     void setInteractionEnabled(bool enabled)
@@ -106,18 +143,15 @@ public:
         }
     }
     void visibilityChanged() override
-    { if(!isShowing()) { cancelGesture(); hideEditor(true); stopTimer(); valueVisible=false; mouseInside=false; } }
+    { if(!isShowing()) { cancelGesture(); hideEditor(true); } }
     void enablementChanged() override { setInteractionEnabled(isEnabled()); }
-    void mouseEnter(const juce::MouseEvent&) override
-    { if(isSquare()) { mouseInside=!ana::ui::square::hoverBlocked(); transitionAt=juce::Time::getMillisecondCounterHiRes()+50.0; startTimer(10); } repaint(); }
-    void mouseMove(const juce::MouseEvent& event) override
-    { if(isSquare()) { mouseInside=!ana::ui::square::hoverBlocked() && getLocalBounds().toFloat().contains(event.position); if(!isTimerRunning()) startTimer(10); repaint(); } }
     void mouseExit(const juce::MouseEvent&) override
-    { if(isSquare()) { mouseInside=false; transitionAt=juce::Time::getMillisecondCounterHiRes()+50.0; startTimer(10); }
-      else pressed=false; repaint(); }
+    { if (!isSquare()) { pressed=false; repaint(); } }
     void mouseDown(const juce::MouseEvent& event) override
     {
-        if(isSquare() && onMark && event.originalComponent==this && event.mods.isCtrlDown()
+        if (isSquare() && event.originalComponent != this) return;
+        resetHold.cancel();
+        if(isSquare() && onMark && event.mods.isCtrlDown()
             && !event.mods.isShiftDown() && !event.mods.isAltDown() && !event.mods.isCommandDown()
             && (event.mods.isLeftButtonDown() || event.mods.isRightButtonDown()))
         { marking=true; return; }
@@ -125,8 +159,9 @@ public:
         if(isSquare())
         {
             if(!interactive || !isEnabled() || editor || event.originalComponent!=this || !event.mods.isLeftButtonDown()) return;
-            if(event.mods.isCtrlDown() && event.mods.isShiftDown())
-            { if(onResetRequested) onResetRequested(); return; }
+            if (event.mods.isPopupMenu()) return;
+            if (onResetRequested && squareCaptionBounds().contains(event.getPosition()))
+                resetHold.arm();
             pressed=true;
             if(numeric || choiceCount>1) squareDrag.begin(target,choiceCount,dragUnitStep,squareDragScale);
             repaint(); return;
@@ -140,8 +175,8 @@ public:
     {
         if(isSquare())
         {
+            if (resetHold.blocksDrag(event) || !squareDrag.active()) return;
             squareDrag.drag(event,ana::ui::square::rail(getLocalBounds()).getWidth()-ana::ui::square::indicatorSize);
-            if(squareDrag.wasDragged()) valueVisible=true;
             repaint(); return;
         }
         if(!direct.isActive()) return;
@@ -151,6 +186,14 @@ public:
     {
         if(isSquare())
         {
+            if (resetHold.release())
+            {
+                pressed = false;
+                squareDrag.end(false);
+                if (interactive && isEnabled() && squareCaptionBounds().contains(event.getPosition()))
+                    if (const auto reset = onResetRequested) reset();
+                return;
+            }
             if(std::exchange(marking,false))
             { if(!event.mouseWasDraggedSinceMouseDown() && getLocalBounds().contains(event.getPosition()) && onMark) onMark(); repaint(); return; }
             const auto dragged=squareDrag.active() && squareDrag.wasDragged();
@@ -178,8 +221,6 @@ public:
     {
         if(isSquare())
         {
-            // Global marker listeners also receive wheels over sibling controls.
-            // Only the actual event target may forward scrolling to the viewport.
             if(event.originalComponent==this) juce::Component::mouseWheelMove(event,wheel);
             return;
         }
@@ -203,6 +244,7 @@ public:
         editor=std::make_unique<ValueEditor>();
         editor->setIndicatorAnchor(this);
         editor->setSquareControl(isSquare());
+        if (isSquare()) editor->onResetRequested = onResetRequested;
         if(numeric) editor->setNumericControl(&target);
         // Keep the live editor and its caret in the same coordinates as hit testing.
         if(isSquare())
@@ -293,64 +335,51 @@ public:
     std::function<void()> onDiscreteEdited;
     std::function<void(bool)> onEditorVisibilityChanged;
 private:
-    void timerCallback() override
-    {
-        const auto ownInteraction=(squareDrag.active() && squareDrag.wasDragged()) || pressed || editor!=nullptr;
-        const auto hovering=isShowing()?ana::ui::square::pointerOver(*this,getLocalBounds()):mouseInside;
-        if(ana::ui::square::hoverBlocked()) mouseInside=false;
-        const auto reveal=interactive && isEnabled()
-            && (ownInteraction || (!ana::ui::square::hoverBlocked() && hovering));
-        if(reveal==valueVisible)
-        {
-            transitionAt=0.0;
-            if(!reveal && !isShowing()) stopTimer();
-            return;
-        }
-        const auto now=juce::Time::getMillisecondCounterHiRes();
-        if(transitionAt==0.0) transitionAt=now+50.0;
-        if(now>=transitionAt) { valueVisible=reveal; transitionAt=0.0; repaint(); }
-    }
     SlotIndicator slotIndicator;
     bool bottomSlotVisible=true;
     bool squareFooterVisible=false;
     double squareDragScale=1.0;
     juce::Rectangle<int> squareCaptionBounds() const
     {
-        auto text=ana::ui::square::textBounds(getLocalBounds(),numeric || choiceCount>1);
-        if(bottomSlotVisible || squareFooterVisible || getProperties().contains("dockBadge")) text.removeFromBottom(14);
-        return text;
+        return ana::ui::square::textBounds(getLocalBounds(), numeric || choiceCount > 1,
+                                            bottomSlotVisible || squareFooterVisible);
     }
     void paintSquare(juce::Graphics& g)
     {
-        if(isShowing() && !isTimerRunning()) startTimer(10);
         const auto enabled=interactive && isEnabled();
         auto position=squareDrag.active() && squareDrag.wasDragged()
             ? juce::jmin(1.0,squareDrag.visualPosition()) : ValueRange::rangePosition(target);
-        if(pressed && choiceCount==2 && !squareDrag.wasDragged()) position=position<0.5 ? 1.0 : 0.0;
-        const auto interacting=pressed || (squareDrag.active() && squareDrag.wasDragged())
+        if(pressed && !resetHold.ready() && choiceCount==2 && !squareDrag.wasDragged()) position=position<0.5 ? 1.0 : 0.0;
+        const auto resetReady = resetHold.ready();
+        const auto interacting=(!resetReady && pressed) || (squareDrag.active() && squareDrag.wasDragged())
             || (editor!=nullptr && editor->isIndicatorDragging());
-        if(numeric || choiceCount>1) ana::ui::square::paintRail(g,getLocalBounds(),position,enabled,interacting,
-            ana::ui::square::pointerOver(*this,ana::ui::square::marker(getLocalBounds(),position)));
-        if(isMarked && isMarked() && (numeric || choiceCount>1))
+        if (numeric || choiceCount > 1)
         {
-            const auto track=ana::ui::square::rail(getLocalBounds());
-            const auto marker=ana::ui::square::marker(getLocalBounds(),position);
-            g.setColour(ana::ui::white); g.fillRect(track.getX(),track.getCentreY()-1,track.getWidth(),2); g.fillRect(marker);
-            if(enabled && !interacting && ana::ui::square::pointerOver(*this,marker))
-            { g.setColour(ana::ui::square::panelBackground); g.fillRect(marker); g.setColour(ana::ui::white); g.drawRect(marker,1); }
+            const auto markerBounds = ana::ui::square::marker(getLocalBounds(), position);
+            const auto markerHovered = markerHover.ready(markerBounds, enabled && !interacting);
+            ana::ui::square::paintRail(g, getLocalBounds(), position, enabled, interacting, markerHovered,
+                                       isMarked && isMarked());
         }
-        const auto textArea=squareCaptionBounds();
-        const auto showValue=valueVisible && (!ana::ui::square::hoverBlocked() || interacting || editor!=nullptr);
+        const auto textArea = squareCaptionBounds();
+        const auto hovered = squareHover->ready(textArea, enabled);
+        const auto valueVisible = hovered || interacting;
         const bool arranging = bool(getProperties()["arrangementDragging"])
             || (getParentComponent() != nullptr && bool(getParentComponent()->getProperties()["arrangementDragging"]));
-        ana::ui::square::paintTextButton(g,textArea,enabled && showValue,
+        if (resetReady)
+        {
+            ana::ui::square::paintTextButton(g, textArea, true, false, enabled);
+            ana::ui::square::drawCaption(g, "RESET?", textArea);
+            return;
+        }
+        ana::ui::square::paintTextButton(g,textArea,hovered,
             arranging || (enabled && (pressed || editor!=nullptr)),enabled);
-        if(ana::ui::square::paintDockBadge(g,*this,enabled)) ana::ui::scheduleMarqueeRepaint(*this,marqueePending);
         if(editor) return;
         const auto value=displayTextProvider?displayTextProvider():target.getTextFromValue(target.getValue());
         const auto binary=choiceCount==2 && (value.equalsIgnoreCase("ON") || value.equalsIgnoreCase("OFF"));
-        const auto text=showValue && !binary ? value : idleText();
-        if(ana::ui::square::drawCaption(g,text,textArea)) ana::ui::scheduleMarqueeRepaint(*this,marqueePending);
+        const auto invertShow = choiceCount != 2 && (numeric || choiceCount > 2)
+            && ana::ui::square::isShowInverted(*this);
+        const auto text = !binary && (valueVisible != invertShow) ? value : idleText();
+        if(ana::ui::square::drawCaption(g,text,textArea,captionClock.elapsed(text))) ana::ui::scheduleMarqueeRepaint(*this,marqueePending);
     }
     bool markerVisible() const
     {
@@ -370,6 +399,11 @@ private:
     }
     void sliderValueChanged(juce::Slider*) override
     {
+        if (isSquare())
+        {
+            repaint();
+            return;
+        }
         auto* root=getTopLevelComponent();
         root->repaint(root->getLocalArea(this,getLocalBounds().expanded(0,4)));
     }
@@ -378,21 +412,24 @@ private:
     public:
         explicit ExternalListener(NumericValueBox& field):owner(field) {}
         bool accepts(const juce::MouseEvent& e) const
-        { return e.originalComponent && e.originalComponent!=&owner && !owner.isParentOf(e.originalComponent)
+        { return !owner.isSquare() && owner.isShowing() && e.originalComponent && e.originalComponent!=&owner && !owner.isParentOf(e.originalComponent)
             && e.originalComponent->getTopLevelComponent()==owner.getTopLevelComponent(); }
-        void mouseDown(const juce::MouseEvent& e) override { if(accepts(e)) owner.mouseDown(e); }
-        void mouseDrag(const juce::MouseEvent& e) override { if(accepts(e)) owner.mouseDrag(e); }
-        void mouseUp(const juce::MouseEvent& e) override { if(accepts(e)) owner.mouseUp(e); }
+        void mouseDown(const juce::MouseEvent& e) override { if(e.mods.isCtrlDown() && accepts(e)) owner.mouseDown(e); }
+        void mouseDrag(const juce::MouseEvent& e) override { if(owner.direct.isActive() && accepts(e)) owner.mouseDrag(e); }
+        void mouseUp(const juce::MouseEvent& e) override { if(owner.direct.isActive() && accepts(e)) owner.mouseUp(e); }
         void mouseWheelMove(const juce::MouseEvent& e,const juce::MouseWheelDetails& w) override
         { if(accepts(e)) owner.mouseWheelMove(e,w); }
     private: NumericValueBox& owner;
     } external { *this };
     std::function<juce::String()> idleText;
     ana::ui::square::Drag squareDrag;
+    ana::ui::square::ResetHold resetHold { *this };
     int choiceCount=0;
     double dragUnitStep=0.0;
-    bool valueVisible=false,mouseInside=false,marking=false;
-    double transitionAt=0.0;
+    bool marking=false;
+    std::optional<ana::ui::square::Hover> squareHover;
+    ana::ui::square::Hover markerHover { *this };
+    ana::ui::square::CaptionClock captionClock;
     NumericTextRaster textRaster;
     juce::Slider& target;
     ValueRange direct;

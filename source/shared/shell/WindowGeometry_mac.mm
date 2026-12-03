@@ -149,3 +149,9 @@ DragCursorImage getWindowDragCursorImage(juce::Component&)
 }
 
 }
+
+namespace ana::ui::value_drag_cursor
+{
+void hideNativeCursor() { [NSCursor hide]; }
+void showNativeCursor() { [NSCursor unhide]; }
+}

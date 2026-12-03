@@ -87,6 +87,14 @@ PlaybackRenderer::PlaybackRenderer(ARA::PlugIn::DocumentController* documentCont
 {
 }
 
+juce::String PlaybackRenderer::getTrackName() const
+{
+    const auto readLock = lock.tryProcessingReadLock();
+    if (readLock.isLocked())
+        cachedTrackName = getUnambiguousTrackName(getPlaybackRegions());
+    return cachedTrackName;
+}
+
 PlaybackRenderer::~PlaybackRenderer()
 {
     analysisWorker.stop();

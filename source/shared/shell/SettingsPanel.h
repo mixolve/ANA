@@ -2,10 +2,10 @@
 
 #include "Controls.h"
 #include "ParameterControl.h"
+#include "NumericValueBox.h"
+#include "SettingsSearch.h"
 #include "SettingsSections.h"
 #include "SettingsSectionNames.h"
-#include "SettingsViewport.h"
-#include "SlotsPanel.h"
 #include "shell/OscPanel.h"
 #include "shared/shell/AnalyzerPage.h"
 #include "shared/scop/Crossover.h"
@@ -26,22 +26,28 @@ public:
 
     bool setAnalyzerContext(ana::AnalyzerPage page, const juce::String& viewMode);
     PluginProcessor& getProcessor() const { return processor; }
-    juce::Rectangle<int> getScrollBarColumn() const
-    {
-        auto bounds = settingsViewport.getBounds();
-        return bounds.removeFromRight(settingsViewport.getScrollBarThickness());
-    }
+    bool isAlwaysOnTopRequested() const;
+    int getScrollMaximum() const;
+    int getScrollViewportTop() const { return settingsViewport.getY(); }
+    int getScrollPosition() const { return settingsViewport.getViewPositionY(); }
+    void setScrollPosition(int position) { settingsViewport.setViewPosition(0, position); }
+    std::function<void()> onScrollChanged;
+    std::function<void()> onAlwaysOnTopChanged;
+    std::function<void()> onOpenSlots;
+    std::function<void()> onOpenSnapshots;
+    std::function<void()> onTakeChanged;
     void refreshExternalState();
+    int naturalHeight() const;
+    void setTakeChoices(bool firstAvailable, bool secondAvailable, int selected);
     void setTrackInfo(int trackNumber, const juce::String& trackName);
+    bool focusSearch() { return search.focusSearch(); }
+    std::function<void(std::vector<ana::ui::SettingsSearch::Result>&)> appendPageSearchResults;
+    std::function<void(ana::ui::SettingsSearch::Result)> onSearchResult;
     void attachMainControl(ControlButton& control, int index, bool allowDock = true);
-    // SNAPSHOTS uses the existing snapshot editor, embedded in UNIT instead of a separate window.
     void attachAnimationContent(AnimationSettingsPanel& content);
     void detachAnimationContent();
     void openAnimationBlock();
-    void attachSnapshotsContent(juce::Component& content, int preferredHeight,
-                                const juce::Array<juce::Component*>& dockControls);
-    void detachSnapshotsContent();
-    void setSnapshotsPreferredHeight(int preferredHeight);
+    void setSnapshotDockControls(const juce::Array<juce::Component*>& controls);
     juce::Array<juce::Component*> dockSources() const;
     void setActionStates(bool frozen, bool fullSource, bool realtime, bool fullSourceEnabled);
     void dismissParameterEditors();
@@ -70,11 +76,14 @@ private:
     void constrainFrequency(size_t crossoverIndex);
     void refreshVisibilityLayout();
     int getCorrSettingsMode() const noexcept;
-    juce::Identifier moduleCollapseKey() const;
+    juce::Array<juce::Component*> settingsControls() const;
 
     PluginProcessor& processor;
-    EllipsisLabel trackInfo;
+    ana::ui::SettingsSearch search;
     ControlButton freezeControl { "FREEZE" };
+    ControlButton alwaysOnTopControl { "ALWAYS\nON TOP" };
+    ControlButton slotsControl { "SLOTS" };
+    ControlButton snapshotsControl { "SNAP\nSHOTS" };
     juce::Slider overallFullSlider, scopClearSlider;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> overallFullAttachment,scopClearAttachment;
     NumericValueBox overallFullControl { overallFullSlider };
@@ -85,13 +94,16 @@ private:
     ParameterControl corrModeControl;
     int laidOutCorrMode = -1;
     ParameterControl screensaverControl;
-    ParameterControl dockCountControl;
+    ParameterControl dockSizeControl;
+    juce::Slider takeSlider;
+    NumericValueBox takeControl { takeSlider };
+    bool firstTakeAvailable = false;
+    bool secondTakeAvailable = false;
+    juce::Slider windowWidthSlider;
+    NumericValueBox windowWidthControl { windowWidthSlider };
     AnimationSettingsPanel* animationContent=nullptr;
     OscPanel oscPanel;
-    SlotsPanel slotsPanel;
-    juce::Component* snapshotsContent = nullptr; // Non-owning: PluginEditor owns the snapshot editor.
     juce::Array<juce::Component*> snapshotDockControls;
-    int snapshotsPreferredHeight = 160;
     bool syncingDisplayChoice = false;
     int pendingDisplayChoice = -1;
     ScopSettingsSection scopSettings;
@@ -101,25 +113,55 @@ private:
     CorrSettingsSection corrSignedSettings;
     CorrSettingsSection corrFreqSettings;
     LvlsSettingsSection lvlsSettings;
-    class BlockContent final : public juce::Component
+    class SettingsRow final : public juce::Component
     {
     public:
-        void paint(juce::Graphics&) override;
-        void mouseMove(const juce::MouseEvent&) override;
-        void mouseExit(const juce::MouseEvent&) override;
-        void mouseDown(const juce::MouseEvent&) override;
-        void mouseUp(const juce::MouseEvent&) override;
-        std::function<void(int)> onToggle;
-        juce::Rectangle<int> unitHeader, moduleHeader, unitFrame, moduleFrame, mainHeader, mainFrame, animationHeader, animationFrame, snapshotsHeader, snapshotsFrame, oscHeader, oscFrame, slotsHeader, slotsFrame;
-        std::array<juce::Rectangle<int>, ana::settings_detail::sectionKeys.size()> innerFrames, innerHeaders;
-        int hovered=0, pressed=0, hoverGeneration=0;
-        bool hoverReady=false;
-        juce::Component::SafePointer<ControlButton> disabledMarkTarget;
-    } settingsContent;
-    SettingsViewport settingsViewport;
+        explicit SettingsRow(const juce::String& name);
+        ~SettingsRow() override;
+        void put(juce::Component& control, juce::Rectangle<int> bounds);
+        void layoutRow(juce::Rectangle<int> bounds, int usedWidth);
+        void setGroupSeparator(juce::Rectangle<int> bounds) { controls.groupSeparator = bounds; }
+        void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+        juce::Array<juce::Component*> getControls() const { return controls.getChildren(); }
+        juce::Component& scrollTarget() { return scrollControl; }
+    private:
+        void syncPosition();
+        int maxScroll() const;
+        class RowViewport final : public juce::Viewport
+        {
+        public:
+            std::function<void()> onViewChanged;
+            void visibleAreaChanged(const juce::Rectangle<int>&) override
+            { if (onViewChanged) onViewChanged(); }
+            void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override {}
+        } viewport;
+        class Content final : public juce::Component
+        {
+        public:
+            void paint(juce::Graphics&) override;
+            void mouseDown(const juce::MouseEvent&) override;
+            void mouseUp(const juce::MouseEvent&) override;
+            int usedWidth = 0;
+            juce::Rectangle<int> groupSeparator;
+        private:
+            juce::Component::SafePointer<ControlButton> disabledMarkTarget;
+        } controls;
+        juce::Slider scrollSlider;
+        NumericValueBox scrollControl { scrollSlider };
+    };
+    enum RowIndex : size_t { mainRow, animationRow, firstModuleRow };
+    std::array<std::unique_ptr<SettingsRow>, firstModuleRow + ana::settings_detail::sectionKeys.size()> settingsRows;
+    juce::Component settingsContent;
+    class PanelViewport final : public juce::Viewport
+    {
+    public:
+        std::function<void()> onViewChanged;
+        void visibleAreaChanged(const juce::Rectangle<int>&) override
+        { if (onViewChanged) onViewChanged(); }
+        void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override {}
+    } settingsViewport;
     ana::AnalyzerPage analyzerPage = ana::AnalyzerPage::spec;
     juce::String analyzerViewMode { "FREQ" };
     bool constrainingFrequency = false;
-    juce::String collapseSignature;
     std::vector<bool> layoutVisibility;
 };

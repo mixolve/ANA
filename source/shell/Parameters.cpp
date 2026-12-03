@@ -628,13 +628,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
     for (int index = 0; index < 64; ++index)
         layout.add(std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID { "snapshot_gain_" + juce::String(index + 1), 1 },
-            "SNAPSHOT " + juce::String(index + 1) + " GAIN",
+            "SNAPS " + juce::String(index + 1) + " GAIN",
             juce::NormalisableRange<float> { -48.0f, 48.0f, 0.01f }, 0.0f));
     auto result=layout.release();
     addAnimationParameterLayout(result);
     for(const auto* id:{scopEqualHeightParameterId,scopOverallFullParameterId,scopClearParameterId})
         result.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID {id,1},ana::submodules::parameterName(id),false));
-    result.add(std::make_unique<juce::AudioParameterInt>(juce::ParameterID {dockCountParameterId,1},ana::submodules::parameterName(dockCountParameterId),1,16,6));
+    result.add(std::make_unique<juce::AudioParameterInt>(juce::ParameterID {dockCountParameterId,1},"UNIT / MAIN / DOCK SIZE",1,16,6));
     // Keep existing parameter indices unchanged: OVERALL MONITOR is independent
     // of band 1's mode and is used only for the Overall Full display.
     result.add(std::make_unique<juce::AudioParameterChoice>(

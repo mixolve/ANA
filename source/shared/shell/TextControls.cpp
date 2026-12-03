@@ -159,7 +159,7 @@ void EllipsisLabel::paint(juce::Graphics& graphics)
         return;
 
     const auto hoverAmount = hoverEnabled
-        ? hover.amount(isEnabled() && isEditable() && ana::ui::isMouseHovering(*this))
+        ? hover.amount(isEnabled() && (isEditable() || hoverWhenReadOnly) && ana::ui::isMouseHovering(*this))
         : 0.0f;
     ControlAppearance style(false, hoverAmount);
     if (drawBackground)
@@ -177,9 +177,11 @@ void EllipsisLabel::paint(juce::Graphics& graphics)
     const auto bounds = getBorderSize().subtractedFrom(getLocalBounds()).translated(0, textVerticalOffset);
     if (ana::ui::drawLoopingText(graphics, uppercaseText(getText()), bounds, getFont(), getJustificationType()))
         ana::ui::scheduleMarqueeRepaint(*this, marqueePending);
-    graphics.setColour(isEnabled() ? findColour(juce::Label::outlineColourId)
-                                   : ana::ui::light);
-    graphics.drawRect(getLocalBounds());
+    if (drawOutline)
+    {
+        graphics.setColour(isEnabled() ? findColour(juce::Label::outlineColourId) : ana::ui::light);
+        graphics.drawRect(getLocalBounds());
+    }
 }
 
 void EllipsisLabel::resized()

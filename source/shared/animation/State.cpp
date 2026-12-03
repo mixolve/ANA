@@ -60,7 +60,7 @@ void addAnimationParameterLayout(juce::AudioProcessorValueTreeState::ParameterLa
     for (const auto& def : animationParameterDefinitions())
     {
         const juce::ParameterID id { def.property, 1 };
-        const auto name = "UNIT / ANIMATION / " + def.property.toUpperCase();
+        const auto name = "UNIT / ANIM / " + def.property.toUpperCase();
         if (def.boolean)
             layout.add(std::make_unique<juce::AudioParameterBool>(id, name, def.initial >= 0.5));
         else if (! def.choices.isEmpty())

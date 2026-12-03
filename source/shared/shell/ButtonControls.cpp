@@ -86,6 +86,7 @@ int ControlButton::getPreferredWidth() const noexcept
 
 void ControlButton::mouseDown(const juce::MouseEvent& event)
 {
+    resetHold.cancel();
     if(squareStyle && onMark && event.mods.isCtrlDown() && !event.mods.isShiftDown()
        && !event.mods.isAltDown() && !event.mods.isCommandDown()
        && (event.mods.isLeftButtonDown() || event.mods.isRightButtonDown())) { marking=true; return; }
@@ -93,6 +94,9 @@ void ControlButton::mouseDown(const juce::MouseEvent& event)
     if (!interactionEnabled) return;
     if (isEnabled() && event.mods.isLeftButtonDown())
     {
+        if (squareStyle && onResetRequested && !event.mods.isPopupMenu()
+            && squareCaptionBounds().contains(event.getPosition()))
+            resetHold.arm();
         // Start one white flash on press, not a second one on release.
         // Hold the white fill for as long as the mouse button remains down.
         clickHeld = true;
@@ -103,8 +107,23 @@ void ControlButton::mouseDown(const juce::MouseEvent& event)
     juce::Button::mouseDown(event);
 }
 
+void ControlButton::mouseDrag(const juce::MouseEvent& event)
+{
+    if (!resetHold.blocksDrag(event)) juce::Button::mouseDrag(event);
+}
+
 void ControlButton::mouseUp(const juce::MouseEvent& event)
 {
+    if (resetHold.release())
+    {
+        clickHeld = clickFlash = false;
+        stopTimer();
+        setState(juce::Button::buttonNormal);
+        repaint();
+        if (isEnabled() && interactionEnabled && squareCaptionBounds().contains(event.getPosition()))
+            if (const auto reset = onResetRequested) reset();
+        return;
+    }
     if(std::exchange(marking,false))
     { if(!event.mouseWasDraggedSinceMouseDown() && getLocalBounds().contains(event.getPosition()) && onMark) onMark(); repaint(); return; }
     if (!interactionEnabled) return;
@@ -129,8 +148,8 @@ void ControlButton::timerCallback()
 }
 
 void ControlButton::paintButton(juce::Graphics& graphics,
-                                 const bool shouldDrawButtonAsHighlighted,
-                                 const bool shouldDrawButtonAsDown)
+                                 const bool,
+                                 const bool)
 {
     const auto bounds = getLocalBounds();
     if(squareStyle)
@@ -138,63 +157,41 @@ void ControlButton::paintButton(juce::Graphics& graphics,
         ana::ui::square::paintBody(graphics,bounds);
         const auto marked = isMarked && isMarked();
         if(marked) { graphics.setColour(ana::ui::white); graphics.drawRect(bounds,1); }
-        const auto hasRail=getClickingTogglesState() || squareRailVisible;
-        if(hasRail)
+        const auto enabled = isEnabled() && interactionEnabled;
+        const auto resetReady = resetHold.ready();
+        const auto held = clickHeld && !resetReady;
+        const auto hasRail = hasSquareRail();
+        if (hasRail)
         {
-            const auto position = (clickHeld ? !getToggleState() : getToggleState()) ? 1.0 : 0.0;
+            const auto position = (held ? !getToggleState() : getToggleState()) ? 1.0 : 0.0;
             const auto marker = ana::ui::square::marker(bounds, position);
-            const auto markerHovered = ana::ui::square::pointerOver(*this, marker);
-            const auto enabled = isEnabled() && interactionEnabled;
-            if (marked)
-            {
-                const auto track = ana::ui::square::rail(bounds);
-                const auto highlightMarker = enabled && !clickHeld && markerHovered;
-                graphics.setColour(ana::ui::white);
-                graphics.fillRect(track.getX(), track.getCentreY() - 1, track.getWidth(), 2);
-                if (highlightMarker) graphics.setColour(ana::ui::square::panelBackground);
-                graphics.fillRect(marker);
-                if (highlightMarker)
-                {
-                    graphics.setColour(ana::ui::white);
-                    graphics.drawRect(marker, 1);
-                }
-            }
-            else
-            {
-                ana::ui::square::paintRail(graphics, bounds, position, enabled, clickHeld, markerHovered);
-            }
+            const auto markerHovered = markerHover.ready(marker, enabled && !held);
+            ana::ui::square::paintRail(graphics, bounds, position, enabled, held, markerHovered, marked);
         }
-        auto textArea=ana::ui::square::textBounds(bounds,hasRail);
-        if(bottomSlotVisible || getProperties().contains("dockBadge")) textArea.removeFromBottom(14);
-        const auto hovered=(isEnabled() && interactionEnabled) && !ana::ui::square::hoverBlocked()
-            && ana::ui::square::pointerOver(*this,bounds);
-        const auto now=juce::Time::getMillisecondCounterHiRes();
-        if(!hovered) squareHoverAt=0.0;
-        else if(squareHoverAt==0.0)
+        const auto textArea = squareCaptionBounds();
+        const auto hovered = squareHover->ready(textArea, enabled);
+        if (resetReady)
         {
-            squareHoverAt=now+50.0;
-            juce::Timer::callAfterDelay(50,[safe=juce::Component::SafePointer<ControlButton>(this)]
-            { if(safe!=nullptr) safe->repaint(); });
+            ana::ui::square::paintTextButton(graphics, textArea, true, false, enabled);
+            ana::ui::square::drawCaption(graphics, "RESET?", textArea);
+            return;
         }
-        ana::ui::square::paintTextButton(graphics,textArea,
-            hovered && now>=squareHoverAt,
-            bool(getProperties()["arrangementDragging"]) || ((isEnabled() && interactionEnabled) && clickHeld),
-            (isEnabled() && interactionEnabled));
-        const auto caption=hovered && now>=squareHoverAt && valueTextProvider!=nullptr
+        ana::ui::square::paintTextButton(graphics,textArea,hovered,
+            bool(getProperties()["arrangementDragging"]) || (enabled && held), enabled);
+        const auto invertShow = valueTextProvider != nullptr && !getClickingTogglesState()
+            && ana::ui::square::isShowInverted(*this);
+        const auto caption = valueTextProvider != nullptr && (hovered != invertShow)
             ? valueTextProvider() : getButtonText();
         // L TO R uses the normal 22px font, on a single line, with the full
         // square available instead of shrinking or splitting the caption.
         const auto captionBounds = caption == "L TO R"
             ? juce::Rectangle<int>(bounds.getX(), textArea.getY(), bounds.getWidth(), textArea.getHeight())
             : textArea;
-        if(ana::ui::square::drawCaption(graphics,caption,captionBounds))
-            ana::ui::scheduleMarqueeRepaint(*this,marqueePending);
-        if(ana::ui::square::paintDockBadge(graphics,*this,isEnabled() && interactionEnabled))
+        if(ana::ui::square::drawCaption(graphics,caption,captionBounds,captionClock.elapsed(caption)))
             ana::ui::scheduleMarqueeRepaint(*this,marqueePending);
         return;
     }
-    const auto hovered = (isEnabled() && interactionEnabled) && isShowing()
-        && (isMouseOver(true) || shouldDrawButtonAsHighlighted || shouldDrawButtonAsDown);
+    const auto hovered = isEnabled() && interactionEnabled && ana::ui::isMouseHovering(*this);
     const auto active = (isEnabled() && interactionEnabled) && getToggleState();
     const auto amount = hoverAnimation.amount(hovered);
     ControlAppearance style(active, amount);

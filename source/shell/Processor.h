@@ -388,7 +388,6 @@ private:
     mutable juce::CriticalSection offlineSpectrogramImageLock;
     juce::Image cachedOfflineSpectrogramImage;
     juce::String selectedOfflineSourceId;
-    int selectedOfflineTakeNumber = 1;
     std::atomic<bool> offlineMonitorLocation { false };
     std::atomic<bool> offlineAutomaticRefresh { true };
     std::atomic<bool> offlineKeepSecondTake { false };

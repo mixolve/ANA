@@ -9,7 +9,7 @@ public:
     void bind(HostSlots* slotsIn,std::function<juce::String()> targetIn)
     {
         slots=slotsIn; target=std::move(targetIn);
-        lastTarget.clear(); lastAssigned=false; lastHover=false;
+        lastTarget.clear(); lastAssigned=false;
         repaint();
         if (isShowing()) startTimerHz(10);
     }
@@ -18,29 +18,14 @@ public:
     void copyBindingFrom(const SlotIndicator& other) { bind(other.slots,other.target); }
     void layout(juce::Rectangle<int> bounds,bool show)
     {
-        auto strip=bounds.reduced(4);
-        strip.setTop(juce::jmax(strip.getY(),bounds.getBottom()-16));
-        setBounds(strip); setVisible(show); toFront(false);
+        setBounds(ana::ui::square::footerBounds(bounds));
+        setVisible(show);
+        toFront(false);
     }
     void visibilityChanged() override
     {
         if (isShowing()) startTimerHz(10);
-        else { stopTimer(); hoverAt=0; pressed=marking=false; lastHover=false; }
-    }
-    void mouseEnter(const juce::MouseEvent&) override
-    {
-        hoverAt=juce::Time::getMillisecondCounterHiRes()+50.0;
-        // Run briefly at 30 Hz only for the 50 ms hover transition.
-        fastHoverTimer=true;
-        startTimerHz(30);
-        repaint();
-    }
-    void mouseExit(const juce::MouseEvent&) override
-    {
-        hoverAt=0; lastHover=false;
-        fastHoverTimer=false;
-        if (isShowing()) startTimerHz(10);
-        repaint();
+        else { stopTimer(); pressed=marking=false; }
     }
     void mouseDown(const juce::MouseEvent& e) override
     {
@@ -66,35 +51,27 @@ public:
     {
         const auto id=target?target():juce::String(); const bool available=slots && id.isNotEmpty();
         const bool assigned=available && slots->assigned(id);
-        const bool hover=available && isMouseOver() && !ana::ui::square::hoverBlocked() && hoverAt>0 && juce::Time::getMillisecondCounterHiRes()>=hoverAt;
-        g.fillAll(!available?juce::Colour(0xff888888):pressed?ana::ui::white:hover?juce::Colour(0xff666666):assigned?ana::ui::white:ana::ui::light);
-        ana::ui::square::drawEmbeddedButtonText(g,"SL",getLocalBounds(),hover && !pressed?ana::ui::white:ana::ui::background);
+        const bool hovering = hover.ready(available);
+        g.fillAll(!available?juce::Colour(0xff888888):pressed?ana::ui::white:hovering?juce::Colour(0xff666666):assigned?ana::ui::white:ana::ui::light);
+        ana::ui::square::drawEmbeddedButtonText(g,"SL",getLocalBounds(),hovering && !pressed?ana::ui::white:ana::ui::background);
     }
 private:
     HostSlots* slots=nullptr;
     std::function<juce::String()> target;
     bool pressed=false,marking=false;
-    double hoverAt=0;
-    // Assignment and hover changes invalidate the slot; the timer need not repaint unconditionally.
+    ana::ui::square::Hover hover { *this };
     juce::String lastTarget;
-    bool lastAssigned=false,lastHover=false,fastHoverTimer=false;
+    bool lastAssigned = false;
     void timerCallback() override
     {
         if (!isShowing()) { stopTimer(); return; }
         const auto id=target?target():juce::String();
         const bool assigned=slots && id.isNotEmpty() && slots->assigned(id);
-        const auto now=juce::Time::getMillisecondCounterHiRes();
-        const bool hover=id.isNotEmpty() && hoverAt>0.0 && now>=hoverAt
-            && isMouseOver() && !ana::ui::square::hoverBlocked();
-        if (id!=lastTarget || assigned!=lastAssigned || hover!=lastHover)
+        if (id != lastTarget || assigned != lastAssigned)
         {
-            lastTarget=id; lastAssigned=assigned; lastHover=hover;
+            lastTarget = id;
+            lastAssigned = assigned;
             repaint();
-        }
-        if (fastHoverTimer && (hoverAt<=0.0 || now>=hoverAt))
-        {
-            fastHoverTimer=false;
-            startTimerHz(10);
         }
     }
 };

@@ -295,7 +295,9 @@ void ParameterControl::resetToDefault()
     if (parameter == nullptr || ! interactionEnabled)
         return;
 
-    juce::Slider::ScopedDragNotification gesture(slider);
-    slider.setValue(parameter->convertFrom0to1(parameter->getDefaultValue()),
-                    juce::sendNotificationSync);
+    {
+        juce::Slider::ScopedDragNotification gesture(slider);
+        slider.setValue(parameter->convertFrom0to1(parameter->getDefaultValue()), juce::sendNotificationSync);
+    }
+    if (onUserChoiceChanged) onUserChoiceChanged();
 }

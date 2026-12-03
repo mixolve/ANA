@@ -45,6 +45,18 @@ public:
     bool isIndicatorDragging() const { return indicator.isActive() || squareIndicator.active(); }
 
     std::function<void()> onBackgroundClick;
+    std::function<void()> onResetRequested;
+
+    void paintOverChildren(juce::Graphics& graphics) override
+    {
+        CopyPasteTextEditor::paintOverChildren(graphics);
+        if (!resetHold.ready()) return;
+        const auto textArea = getBorder().subtractedFrom(getLocalBounds());
+        graphics.setColour(ana::ui::dark);
+        graphics.fillRect(textArea);
+        graphics.setColour(ana::ui::white);
+        ana::ui::square::drawCaption(graphics, "RESET?", textArea);
+    }
     bool canModalEventBeSentToComponent(const juce::Component* component) override
     {
         if (ana::ui::isEmptyEditorBackground(component)) return true;
@@ -63,6 +75,7 @@ public:
     }
     void mouseDown(const juce::MouseEvent& event) override
     {
+        resetHold.cancel();
         if (beginIndicatorDrag(event)) return;
         if (event.originalComponent != this && !isParentOf(event.originalComponent))
         {
@@ -70,10 +83,14 @@ public:
                 onBackgroundClick();
             return;
         }
+        if (onResetRequested && event.mods.isLeftButtonDown() && !event.mods.isPopupMenu()
+            && getBorder().subtractedFrom(getLocalBounds()).contains(event.getPosition()))
+            resetHold.arm();
         CopyPasteTextEditor::mouseDown(event);
     }
     void mouseDrag(const juce::MouseEvent& event) override
     {
+        if (resetHold.blocksDrag(event)) return;
         if (!isIndicatorDragging()) { CopyPasteTextEditor::mouseDrag(event); return; }
         juce::Component::SafePointer<ValueEditor> safeThis(this);
         if(squareIndicator.active())
@@ -93,7 +110,28 @@ public:
     void mouseUp(const juce::MouseEvent& event) override
     {
         if (isIndicatorDragging()) { squareIndicator.end(true); indicator.end(); dragTarget=nullptr; return; }
+        const auto confirmed = resetHold.release();
         CopyPasteTextEditor::mouseUp(event);
+        if (!confirmed || !getBorder().subtractedFrom(getLocalBounds()).contains(event.getPosition())) return;
+        if (const auto reset = onResetRequested)
+        {
+            juce::Component::SafePointer<ValueEditor> safe(this);
+            reset();
+            if (safe != nullptr && target != nullptr)
+            {
+                const auto text = formatText ? formatText() : target->getTextFromValue(target->getValue());
+                if (text == getText()) return;
+                const auto selected = getHighlightedRegion();
+                const auto caret = getCaretPosition();
+                setText(text, false);
+                const auto length = text.length();
+                const auto start = juce::jmin(length, selected.getStart());
+                const auto end = juce::jmin(length, selected.getEnd());
+                setCaretPosition(selected.isEmpty() ? juce::jmin(length, caret)
+                    : caret == selected.getStart() ? end : start);
+                if (!selected.isEmpty()) setHighlightedRegion({start, end});
+            }
+        }
     }
 
     void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override
@@ -134,5 +172,6 @@ private:
     juce::Component::SafePointer<juce::Component> dragTarget;
     ValueRange indicator;
     ana::ui::square::Drag squareIndicator;
+    ana::ui::square::ResetHold resetHold { *this };
     bool squareControl=false;
 };

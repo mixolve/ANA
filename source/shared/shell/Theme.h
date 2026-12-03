@@ -44,7 +44,8 @@ inline bool drawLoopingText(juce::Graphics& graphics,
                      const juce::Rectangle<int>& bounds,
                      const juce::Font& font,
                      const juce::Justification justification = juce::Justification::centred,
-                     const double elapsedSeconds = -1.0)
+                     const double elapsedSeconds = -1.0,
+                     const bool enterAtQuarter = false)
 {
     if (text.isEmpty() || bounds.isEmpty())
         return false;
@@ -69,7 +70,8 @@ inline bool drawLoopingText(juce::Graphics& graphics,
     const auto loopWidth = static_cast<float>(getTextPixelWidth(font, loopText));
     const auto elapsed = static_cast<float>(elapsedSeconds >= 0.0
         ? elapsedSeconds : juce::Time::getMillisecondCounterHiRes() * 0.001);
-    const auto offset = std::fmod(elapsed * pixelsPerSecond, loopWidth);
+    const auto distance = elapsed * pixelsPerSecond - (enterAtQuarter ? static_cast<float>(bounds.getWidth()) * 0.25f : 0.0f);
+    const auto offset = distance < 0.0f ? distance : std::fmod(distance, loopWidth);
     const auto textY = static_cast<float>(bounds.getY());
     const auto textHeight = static_cast<float>(bounds.getHeight());
     const auto firstX = static_cast<float>(bounds.getX()) - offset;

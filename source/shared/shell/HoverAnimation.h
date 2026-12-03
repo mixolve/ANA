@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DisclosureAnimation.h"
+#include "PointerInput.h"
 
 // Hover begins after 50 ms from mouse entry (not from the next paint).
 // Once the dwell elapses, the hover is fully visible without an additional fade-in.
@@ -56,6 +57,13 @@ public:
 
     float amount(const bool active)
     {
+        if (ana::ui::hiddenValueDrags > 0)
+        {
+            inheritedHover = pendingHover = false;
+            stopTimer();
+            animation.snap(false);
+            return 0.0f;
+        }
         const auto pointerPosition = juce::Desktop::getMousePosition();
         if (inheritedHover)
         {
@@ -89,8 +97,8 @@ private:
 
     void mouseEnter(const juce::MouseEvent&) override
     {
-        if (wholeComponentHover && component.isShowing() && component.isEnabled())
-            setHovered(true);
+        if (wholeComponentHover && component.isEnabled())
+            setHovered(ana::ui::isMouseHovering(component));
     }
 
     void mouseMove(const juce::MouseEvent& event) override
@@ -100,7 +108,7 @@ private:
     }
     void mouseExit(const juce::MouseEvent&) override
     {
-        if (! component.isMouseOver(true))
+        if (!ana::ui::isMouseHovering(component))
         {
             // Let amount() deal with the choice-popup hover preservation
             // before withdrawing a previously visible highlight.
@@ -117,7 +125,7 @@ private:
         stopTimer();
         if (! pendingHover) return;
         pendingHover = false;
-        if (component.isShowing() && component.isEnabled() && component.isMouseOver(true))
+        if (component.isEnabled() && ana::ui::isMouseHovering(component))
         {
             animation.snap(true);
             component.repaint();

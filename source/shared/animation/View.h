@@ -41,7 +41,7 @@ public:
     bool keyPressed(const juce::KeyPress&) override;
     void setActive(bool active);
     void cancelEditors();
-    int preferredEmbeddedHeight(int width) const;
+    int preferredEmbeddedWidth() const;
     std::vector<ParameterControl*> parameterControls() const;
     std::function<void(ParameterControl&)> onChoiceRequested, onResetRequested;
     std::function<void()> onClose;

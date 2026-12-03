@@ -33,6 +33,7 @@ public:
     static constexpr float snapshotGainMaximumDb = 48.0f;
     size_t addSnapshotSlot();
     bool removeSnapshotSlot(size_t snapshotIndex);
+    bool moveSnapshotSlot(size_t from, size_t to);
     void setSnapshotVisible(size_t snapshotIndex, bool shouldBeVisible);
     void setSnapshotColour(size_t snapshotIndex, juce::Colour colour);
     void setSnapshotGain(size_t snapshotIndex, float gainDb);

@@ -1,6 +1,5 @@
 #pragma once
 #include "SettingsPanel.h"
-#include "SettingsSectionNames.h"
 #include "Processor.h"
 #include <map>
 
@@ -8,21 +7,18 @@ class AnaDockToggle final : public juce::Button
 {
 public:
     explicit AnaDockToggle(const juce::String& name = "dock-toggle") : juce::Button(name)
-    { setClickingTogglesState(true); setWantsKeyboardFocus(false); }
-    void paintButton(juce::Graphics& g,bool hovered,bool held) override
+    { setClickingTogglesState(true); setWantsKeyboardFocus(false); setMouseClickGrabsKeyboardFocus(false); }
+    void paintButton(juce::Graphics& g,bool,bool held) override
     {
-        if (getButtonText().isEmpty())
-        {
-            g.fillAll(held ? ana::ui::white : hovered ? ana::ui::dark : getToggleState() ? ana::ui::white : ana::ui::light);
-            return;
-        }
         const auto enabled = isEnabled();
-        const auto inverted = hovered && enabled && !held;
+        const auto inverted = hover.ready(enabled && !held);
         g.fillAll(!enabled ? ana::ui::square::disabled : inverted ? ana::ui::square::panelBackground
             : held || getToggleState() ? ana::ui::white : ana::ui::light);
         ana::ui::square::drawEmbeddedButtonText(g, getButtonText(), getLocalBounds(),
-            !enabled ? ana::ui::light : inverted ? ana::ui::white : ana::ui::background);
+            !enabled ? ana::ui::light : inverted ? ana::ui::white : ana::ui::background, true);
     }
+private:
+    ana::ui::square::Hover hover { *this };
 };
 class ControlDock final : public juce::Component, private juce::Timer
 {
@@ -34,23 +30,30 @@ public:
         addAndMakeVisible(viewport); viewport.setViewedComponent(&content,false);
         viewport.setScrollBarsShown(false,false); viewport.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);
         viewport.setWantsKeyboardFocus(false);
-        scrollSlider.setRange(0.0, 1.0);
-        scrollSlider.textFromValueFunction = [](double value)
-        { return juce::String(juce::roundToInt(value * 99.0)).paddedLeft('0', 2); };
-        scrollSlider.valueFromTextFunction = [](const juce::String& value)
-        { return juce::jlimit(0.0, 1.0, value.getDoubleValue() / 99.0); };
+        configureScrollTile(scrollSlider, scrollTile, "DOCK\nSCROLL");
+        configureScrollTile(settingsScrollSlider, settingsScrollTile, "VERTICAL\nSCROLL");
+        settingsScrollSlider.onValueChange = [this]
+        {
+            settings.setScrollPosition(juce::roundToInt(settingsScrollSlider.getValue() * settings.getScrollMaximum()));
+        };
+        settings.onScrollChanged = [this] { syncSettingsScroll(); };
         scrollSlider.onValueChange = [this]
         {
             const auto position = juce::roundToInt(scrollSlider.getValue() * maxScroll());
             viewport.setViewPosition(vertical() ? 0 : position, vertical() ? position : 0);
         };
         scrollTile.setName("dock scroll");
-        scrollTile.setSquareStyle([] { return juce::String("DOCK\nSCROLL"); });
-        scrollTile.setSlotIndicatorVisible(false);
         scrollTile.setSquareFooterVisible(true);
-        scrollTile.setSquareDragScale(-0.5);
-        scrollTile.onResetRequested = [this] { scrollSlider.setValue(0.0, juce::sendNotificationSync); };
+        settingsScrollTile.setName("vertical scroll");
+        settingsScrollTile.setSquareFooterVisible(true);
+        invertShow.setButtonText("INVERT SHOW");
+        invertShow.onClick = [this]
+        {
+            setInvertShow(invertShow.getToggleState());
+        };
+        addChildComponent(invertShow);
         addAndMakeVisible(scrollTile);
+        addChildComponent(settingsScrollTile);
         addAndMakeVisible(clip);
         sort.setButtonText("S");
         orientation.setButtonText("V");
@@ -70,12 +73,29 @@ public:
     ~ControlDock() override
     {
         stopTimer();
+        settings.onScrollChanged = nullptr;
         viewport.onViewChanged = nullptr;
         viewport.setViewedComponent(nullptr,false);
     }
     std::function<void()> onModeChanged;
+    std::function<void(bool)> onInvertShowChanged;
+
+    bool isInvertShowEnabled() const
+    {
+        return bool(processor.getParameters().state.getProperty(ana::ui::square::invertShowProperty, false));
+    }
+
+    void setInvertShow(bool enabled)
+    {
+        state().setProperty(ana::ui::square::invertShowProperty, enabled, nullptr);
+        syncInvertShow();
+    }
+
+    void refreshInvertShow() { syncInvertShow(); }
     bool dockOnly() const { return bool(processor.getParameters().state.getProperty("ana.dock.only",false)); }
     bool vertical() const { return dockOnly() && bool(processor.getParameters().state.getProperty("ana.dock.vertical",false)); }
+    static constexpr int expandedHeight = ana::ui::square::size + ana::ui::square::spacing;
+
     juce::Point<int> collapsedSize() const
     {
         const int length = gridLength(processor.getCollapsedDockCount() + 1) + 2 * gap;
@@ -93,16 +113,35 @@ public:
                 r.getX(), r.getHeight(), r.getWidth()) : r;
         };
         const auto configured = processor.getCollapsedDockCount();
-        const auto tiles = dockOnly() ? configured + 1 : ana::ui::square::columns;
-        const juce::Rectangle<int> strip(isVertical ? gap : 0, layoutHeight - side - 2 * gap,
-                                         gridLength(tiles) + 2 * gap, side + 2 * gap);
-        const auto inner = strip.reduced(gap);
+        const auto tiles = dockOnly() ? configured + 1 : ana::ui::square::settingsColumns(state());
+        const juce::Rectangle<int> inner(isVertical ? 2 * gap : gap, layoutHeight - side - gap,
+                                         gridLength(tiles), side);
         const auto scrollBounds = rotate(inner.withWidth(side));
-        const auto viewBounds = rotate(inner.withTrimmedLeft(step));
+        const auto showSettingsScroll = !dockOnly();
+        const auto pinnedBounds = inner.withTrimmedLeft(step);
+        const auto viewBounds = rotate(showSettingsScroll ? pinnedBounds.withTrimmedRight(step) : pinnedBounds);
+        settingsScrollTile.setVisible(showSettingsScroll);
+        invertShow.setVisible(showSettingsScroll);
+        if (showSettingsScroll)
+        {
+            const auto settingsScrollBounds = inner.withLeft(inner.getRight() - side);
+            settingsScrollTile.setBounds(settingsScrollBounds);
+            invertShow.setBounds(ana::ui::square::footerBounds(settingsScrollBounds));
+            invertShow.toFront(false);
+        }
         scrollTile.setBounds(scrollBounds);
         viewport.setBounds(viewBounds);
         overlay.setBounds(viewBounds);
-        orientation.setEnabled(dockOnly());
+        const auto collapsed = dockOnly();
+        orientation.setEnabled(collapsed);
+        if (collapsed && sort.getToggleState())
+        {
+            finishSort();
+            overlay.cancelDrag();
+            overlay.setVisible(false);
+            sort.setToggleState(false, juce::dontSendNotification);
+        }
+        sort.setEnabled(!collapsed);
         auto footer = ana::ui::square::footerBounds(scrollBounds);
         constexpr int spacing = ana::ui::square::innerGap;
         const auto usableWidth = footer.getWidth() - 3 * spacing;
@@ -118,7 +157,7 @@ public:
         const auto visibleLength = isVertical ? viewBounds.getHeight() : viewBounds.getWidth();
         const auto fitting = (visibleLength + gap) / step;
         const auto occupied = static_cast<int>(items.size());
-        const auto slots = std::max({ occupied, configured, fitting });
+        const auto slots = std::max(occupied, fitting);
         content.layoutSlots(occupied, slots, isVertical);
         const auto length = juce::jmax(visibleLength, gridLength(slots));
         content.setSize(isVertical ? side : length, isVertical ? length : side);
@@ -127,15 +166,21 @@ public:
         const auto clamped = juce::jlimit(0, maxScroll(), position);
         viewport.setViewPosition(isVertical ? 0 : clamped, isVertical ? clamped : 0);
         syncScroll();
+        syncSettingsScroll();
     }
     void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override
     {
-        if (maxScroll() == 0 || !scrollTile.getBounds().contains(event.getEventRelativeTo(this).getPosition()))
+        const auto point = event.getEventRelativeTo(this).getPosition();
+        const auto overSettingsScroll = settingsScrollTile.isVisible() && settingsScrollTile.getBounds().contains(point);
+        auto& tile = overSettingsScroll ? settingsScrollTile : scrollTile;
+        auto& slider = overSettingsScroll ? settingsScrollSlider : scrollSlider;
+        if (!tile.getBounds().contains(point) || !tile.isInteractionEnabled() || tile.isBeingEdited())
             return;
-        const auto delta = std::abs(wheel.deltaX) > std::abs(wheel.deltaY) ? wheel.deltaX : wheel.deltaY;
-        const auto railTravel = ana::ui::square::rail(scrollTile.getLocalBounds()).getWidth() - ana::ui::square::indicatorSize;
+        const auto delta = !overSettingsScroll && std::abs(wheel.deltaX) > std::abs(wheel.deltaY)
+            ? wheel.deltaX : wheel.deltaY;
+        const auto railTravel = ana::ui::square::rail(tile.getLocalBounds()).getWidth() - ana::ui::square::indicatorSize;
         const auto fine = event.mods.isShiftDown() ? 0.1 : 1.0;
-        scrollSlider.setValue(scrollSlider.getValue() - delta * fine * side / (16.0 * railTravel), juce::sendNotificationSync);
+        slider.setValue(slider.getValue() - delta * fine * side / (16.0 * railTravel), juce::sendNotificationSync);
     }
 private:
     static constexpr int gap = ana::ui::square::spacing;
@@ -174,8 +219,9 @@ private:
         bool isVertical = false;
     } content;
     DockViewport viewport;
-    juce::Slider scrollSlider;
+    juce::Slider scrollSlider, settingsScrollSlider;
     NumericValueBox scrollTile { scrollSlider };
+    NumericValueBox settingsScrollTile { settingsScrollSlider };
     class ClipIndicator final : public juce::Component
     {
     public:
@@ -186,6 +232,7 @@ private:
         bool active = false;
     } clip;
     AnaDockToggle sort { "dock-sort" }, collapse { "dock-collapse" }, orientation { "dock-vertical" };
+    AnaDockToggle invertShow { "vertical-scroll-invert-show" };
     std::vector<Item> items; juce::String signature; int dragging=-1;
     int lastCount=-1;
     struct Overlay : juce::Component
@@ -220,6 +267,12 @@ private:
             }
             owner->drag(e,2);
         }
+        void cancelDrag()
+        {
+            beginDragAutoRepeat(0);
+            removalKey.clear();
+            setMouseCursor(juce::MouseCursor::NormalCursor);
+        }
         ~Overlay() override { beginDragAutoRepeat(0); }
     } overlay;
     juce::ValueTree& state() { return processor.getParameters().state; }
@@ -242,17 +295,39 @@ private:
     }
     int maxScroll() const
     {
-        return juce::jmax(0, vertical() ? content.getHeight() - viewport.getHeight()
-                                        : content.getWidth() - viewport.getWidth());
+        const auto viewportLength = vertical() ? viewport.getHeight() : viewport.getWidth();
+        const auto contentLength = vertical() ? content.getHeight() : content.getWidth();
+        return viewportLength > 0 ? juce::jmax(0, contentLength - viewportLength) : 0;
+    }
+    static void configureScrollTile(juce::Slider& slider, NumericValueBox& tile, const juce::String& label)
+    {
+        slider.setRange(0.0, 1.0);
+        slider.textFromValueFunction = [](double value)
+        { return juce::String(juce::roundToInt(value * 99.0)).paddedLeft('0', 2); };
+        slider.valueFromTextFunction = [](const juce::String& value)
+        { return juce::jlimit(0.0, 1.0, value.getDoubleValue() / 99.0); };
+        tile.setSquareStyle([label] { return label; });
+        tile.setSlotIndicatorVisible(false);
+        tile.setSquareDragScale(-0.5);
+        tile.onResetRequested = [&slider] { slider.setValue(0.0, juce::sendNotificationSync); };
+    }
+    void syncSettingsScroll()
+    {
+        syncScrollTile(settingsScrollTile, settingsScrollSlider, settings.getScrollPosition(),
+                       settingsScrollTile.isVisible() ? settings.getScrollMaximum() : 0);
     }
     void syncScroll()
     {
         const auto maximum = maxScroll();
         const auto offset = vertical() ? viewport.getViewPositionY() : viewport.getViewPositionX();
+        syncScrollTile(scrollTile, scrollSlider, offset, maximum);
+    }
+    static void syncScrollTile(NumericValueBox& tile, juce::Slider& slider, int offset, int maximum)
+    {
         const auto value = maximum > 0 ? juce::jlimit(0.0, 1.0, double(offset) / maximum) : 0.0;
-        scrollSlider.setValue(value, juce::dontSendNotification);
-        scrollTile.setInteractionEnabled(maximum > 0);
-        scrollTile.repaint();
+        slider.setValue(value, juce::dontSendNotification);
+        tile.setInteractionEnabled(maximum > 0);
+        tile.repaint();
     }
     void layoutItems()
     {
@@ -314,35 +389,36 @@ private:
             lastClipTime = now;
         }
         clip.setActive(lastClipTime != 0 && now - lastClipTime < 50);
-        if (!isShowing() || dragging >= 0) return;
+        if (!isShowing() || dragging >= 0 || ana::ui::hiddenValueDrags > 0) return;
         refresh();
     }
     uint32_t lastClipCount = 0, lastClipTime = 0;
-    static void setTileBadge(juce::Component& copy, const juce::Component& source, const juce::String& parameterId)
+    void syncInvertShow()
     {
-        auto module = source.getProperties()["settingsModule"].toString();
-        if (module.isEmpty())
-            module = parameterId.replaceCharacter('/', '.');
-
-        juce::String title = "UNIT";
-        for (size_t index = 0; index < ana::settings_detail::sectionKeys.size(); ++index)
+        const auto& key = ana::ui::square::invertShowProperty;
+        const auto inverted = bool(state().getProperty(key, false));
+        invertShow.setToggleState(inverted, juce::dontSendNotification);
+        if (!getProperties().contains(key) || bool(getProperties()[key]) != inverted
+            || !settings.getProperties().contains(key))
         {
-            const juce::String key = ana::settings_detail::sectionKeys[index];
-            if (module == key || module.startsWith(key + "."))
+            getProperties().set(key, inverted);
+            settings.getProperties().set(key, inverted);
+            const auto refreshCaptions = [](auto&& self, juce::Component& component) -> void
             {
-                title = ana::settings_detail::sectionTitles[index];
-                break;
-            }
+                if (dynamic_cast<NumericValueBox*>(&component) != nullptr
+                    || dynamic_cast<ControlButton*>(&component) != nullptr)
+                    component.repaint();
+                for (auto* child : component.getChildren())
+                    if (child->isVisible()) self(self, *child);
+            };
+            refreshCaptions(refreshCaptions, settings);
+            refreshCaptions(refreshCaptions, *this);
+            if (onInvertShowChanged) onInvertShowChanged(inverted);
         }
-        auto* face = &copy;
-        for (auto* child : copy.getChildren())
-            if (dynamic_cast<NumericValueBox*>(child) != nullptr)
-                face = child;
-        face->getProperties().set("dockBadge", title == "UNIT" ? "00" : "01");
-        face->getProperties().set("dockBadgeTitle", title);
     }
     void refresh()
     {
+        syncInvertShow();
         const int count=processor.getCollapsedDockCount();
         if(count!=lastCount)
         {
@@ -371,10 +447,8 @@ private:
             for(auto& key:order)
             {
                 auto* source=selected[key]; std::unique_ptr<juce::Component> copy;
-                auto parameterId = source->getProperties()["oscParameterId"].toString();
                 if(auto* p=dynamic_cast<ParameterControl*>(source))
                 {
-                    parameterId = p->getParameterId();
                     auto c=p->createDockCopy();
                     c->setMarking({}, [this,key] { unpin(key); });
                     c->setSlotIndicatorVisible(false);
@@ -393,11 +467,13 @@ private:
                     auto c=std::make_unique<ControlButton>(b->getButtonText()); c->setSquareStyle(true); c->valueTextProvider=b->valueTextProvider; c->setSlotIndicatorVisible(false);
                     c->setSquareRailVisible(b->hasSquareRail());
                     c->onMark=[this,key] { unpin(key); };
+                    if (b->onResetRequested)
+                        c->onResetRequested = [safe = juce::Component::SafePointer<ControlButton>(b)]
+                        { if (safe && safe->onResetRequested) safe->onResetRequested(); };
                     c->onClick=[safe=juce::Component::SafePointer<ControlButton>(b)] { if(safe && safe->isInteractionEnabled()) { if(safe->getClickingTogglesState()) safe->setToggleState(!safe->getToggleState(),juce::dontSendNotification); if(safe->onClick) safe->onClick(); } }; copy=std::move(c);
                 }
                 if(copy)
                 {
-                    setTileBadge(*copy, *source, parameterId);
                     content.addAndMakeVisible(*copy);
                     items.push_back({key,source,std::move(copy)});
                 }

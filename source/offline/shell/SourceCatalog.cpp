@@ -146,6 +146,27 @@ std::vector<juce::ARAPlaybackRegion*> collectAnalysisRegions(
     return regions;
 }
 
+juce::String getUnambiguousTrackName(const std::vector<juce::ARAPlaybackRegion*>& regions,
+                                     const std::vector<juce::ARARegionSequence*>& sequences)
+{
+    const juce::ARARegionSequence* track = nullptr;
+    const auto accept = [&track](const juce::ARARegionSequence* sequence)
+    {
+        if (sequence == nullptr) return true;
+        if (track != nullptr && track != sequence) return false;
+        track = sequence;
+        return true;
+    };
+
+    for (const auto* sequence : sequences)
+        if (!accept(sequence)) return {};
+    for (const auto* region : regions)
+        if (region != nullptr && !accept(region->getRegionSequence())) return {};
+
+    const char* name = track != nullptr ? static_cast<const char*>(track->getName()) : nullptr;
+    return name != nullptr ? juce::String::fromUTF8(name).trim() : juce::String();
+}
+
 std::vector<offline::SourceChoice> makeSourceChoices(
     const std::vector<juce::ARAPlaybackRegion*>& playbackRegions)
 {

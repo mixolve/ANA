@@ -31,6 +31,7 @@ public:
     auto getAnalysisResult() const { return worker.getAnalysisResult(); }
     int getAnalysisProgress() const noexcept { return worker.getProgress(); }
     std::vector<SourceChoice> getSourceChoices() const;
+    juce::String getTrackName() const;
     void attachStateProcessor(PluginProcessor&);
     void detachStateProcessor();
     void synchroniseClipState();
@@ -55,6 +56,7 @@ private:
     mutable juce::CriticalSection selectionLock;
     std::vector<juce::ARAPlaybackRegion*> selectedRegions;
     mutable SourceChoiceCache sourceChoiceCache;
+    mutable juce::String cachedTrackName;
     std::vector<ClipRange> lastClipRanges;
     uint64_t lastSampleRevision = 0;
     uint64_t regionGeneration = 0;
@@ -79,6 +81,7 @@ public:
     void cancelAnalysis() { analysisWorker.cancel(); }
     std::shared_ptr<const offline::AnalysisResult> getAnalysisResult() const;
     std::vector<offline::SourceChoice> getSourceChoices() const;
+    juce::String getTrackName() const;
     int getAnalysisProgress() const noexcept { return analysisWorker.getProgress(); }
 
 protected:
@@ -103,6 +106,7 @@ private:
     ARA::PlugIn::DocumentController* offlineDocumentController = nullptr;
     std::set<juce::ARARegionSequence*> listenedRegionSequences;
     mutable SourceChoiceCache sourceChoiceCache;
+    mutable juce::String cachedTrackName;
     std::atomic<uint64_t> regionGeneration { 0 };
     offline::Worker analysisWorker;
 

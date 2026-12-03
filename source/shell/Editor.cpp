@@ -1,6 +1,6 @@
 #include "shared/shell/ControlDock.h"
+#include "shared/shell/SlotsPanel.h"
 #include "shared/shell/NumericValueBox.h"
-#include "shared/shell/SettingsViewport.h"
 #include "shared/shell/HostShortcutDocumentWindow.h"
 #include "shared/shell/InlineResetPrompt.h"
 #include "shared/shell/EdgeResizeHandle.h"
@@ -13,7 +13,6 @@
 #include "shared/shell/EditorMinimumWidth.h"
 #include "shared/shell/AuxiliaryWindowFocus.h"
 #include "shared/shell/GraphColours.h"
-#include "shared/shell/EdgeResizeContent.h"
 #include "shared/shell/AuxiliaryWindowFooter.h"
 #include "shared/shell/EditorWindowResize.h"
 #include "shared/shell/WindowGeometry.h"
@@ -35,10 +34,8 @@ namespace
 {
 // SCOP reserves minimum height for visible bands; other pages use compact bounds.
 constexpr int defaultEditorHeight = minimumEditorHeight;
-constexpr int settingsWindowWidth = ana::ui::square::windowWidth;
 constexpr int maximumSettingsWindowHeight = 1200;
 constexpr auto settingsVisibilityKey = "ana.settings.dock.visible";
-constexpr auto settingsAlwaysOnTopKey = "ana.settings.alwaysOnTop";
 constexpr int snapshotFileMagic = 0x414e4153; // "ANAS"
 constexpr int snapshotFileVersion = 3;
 constexpr int maximumSnapshotNameLength = 256;
@@ -47,7 +44,6 @@ constexpr const char* snapshotFileWildcard = "*.anasnapshot";
 
 const auto& snapshotColourOptions = ana::ui::graphColourOptions;
 
-const juce::Colour snapshotFieldBorderColour { 0xffbbbbbb };
 
 juce::String formatSnapshotGain(const float gainDb)
 {
@@ -105,14 +101,161 @@ public:
     }
 };
 
-class SettingsWindowContent final : public juce::Component
+class SettingsPage final : public juce::Component, private juce::ComponentListener
+{
+public:
+    explicit SettingsPage(juce::Component& content)
+    {
+        setWantsKeyboardFocus(true);
+        back.setSquareStyle(true);
+        back.setSquareRailVisible(true);
+        back.setSlotIndicatorVisible(false);
+        back.onClick = [this] { if (onBack) onBack(); };
+        addAndMakeVisible(back);
+
+        scrollSlider.setRange(0.0, 1.0);
+        scrollSlider.textFromValueFunction = [](double value)
+        { return juce::String(juce::roundToInt(value * 99.0)).paddedLeft('0', 2); };
+        scrollSlider.valueFromTextFunction = [](const juce::String& value)
+        { return juce::jlimit(0.0, 1.0, value.getDoubleValue() / 99.0); };
+        scrollSlider.onValueChange = [this]
+        { viewport.setViewPosition(0, juce::roundToInt(scrollSlider.getValue() * maxScroll())); };
+        scrollControl.setName("settings-page-vertical-scroll");
+        scrollControl.setSquareStyle([] { return juce::String("VERTICAL\nSCROLL"); });
+        scrollControl.setSlotIndicatorVisible(false);
+        scrollControl.setSquareDragScale(-0.5);
+        scrollControl.onResetRequested = [this] { scrollSlider.setValue(0.0, juce::sendNotificationSync); };
+        addAndMakeVisible(scrollControl);
+
+        viewport.setScrollBarsShown(false, false, false, false);
+        viewport.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);
+        viewport.setWantsKeyboardFocus(false);
+        viewport.setViewedComponent(&content, false);
+        content.addComponentListener(this);
+        viewport.onViewChanged = [this] { syncScroll(); };
+        addAndMakeVisible(viewport);
+    }
+
+    ~SettingsPage() override
+    {
+        if (auto* content = viewport.getViewedComponent()) content->removeComponentListener(this);
+        viewport.onViewChanged = nullptr;
+        viewport.setViewedComponent(nullptr, false);
+    }
+
+    std::function<void()> onBack;
+    std::function<void()> onClose;
+    std::function<void(bool)> onInvertShow;
+
+    void enableInvertShow(bool enabled)
+    {
+        scrollControl.setSquareFooterVisible(true);
+        invertShow.setButtonText("INVERT SHOW");
+        invertShow.setToggleState(enabled, juce::dontSendNotification);
+        invertShow.onClick = [this] { if (onInvertShow) onInvertShow(invertShow.getToggleState()); };
+        addAndMakeVisible(invertShow);
+    }
+
+    void setInvertShow(bool enabled)
+    {
+        invertShow.setToggleState(enabled, juce::dontSendNotification);
+        repaint();
+    }
+
+    void hide()
+    {
+        if (onClose) onClose();
+        setVisible(false);
+    }
+
+    void paint(juce::Graphics& graphics) override { graphics.fillAll(ana::ui::square::panelBackground); }
+
+    void resized() override
+    {
+        using namespace ana::ui::square;
+        auto bounds = getLocalBounds().reduced(spacing);
+        bounds.removeFromTop(spacing);
+        const auto header = bounds.removeFromTop(size);
+        back.setBounds(header.withWidth(size));
+        scrollControl.setBounds(header.withLeft(header.getRight() - size));
+        if (invertShow.isVisible())
+            invertShow.setBounds(footerBounds(scrollControl.getBounds()));
+        bounds.removeFromTop(spacing);
+        viewport.setBounds(bounds);
+        if (auto* content = viewport.getViewedComponent()) content->setSize(bounds.getWidth(), content->getHeight());
+        viewport.setViewPosition(0, juce::jlimit(0, maxScroll(), viewport.getViewPositionY()));
+        syncScroll();
+    }
+
+    void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override
+    {
+        if (!scrollControl.isInteractionEnabled() || scrollControl.isBeingEdited()
+            || !scrollControl.getBounds().contains(event.getEventRelativeTo(this).getPosition()))
+            return;
+        using namespace ana::ui::square;
+        const auto travel = rail(scrollControl.getLocalBounds()).getWidth() - indicatorSize;
+        const auto fine = event.mods.isShiftDown() ? 0.1 : 1.0;
+        scrollSlider.setValue(scrollSlider.getValue() - wheel.deltaY * fine * size / (16.0 * travel),
+                              juce::sendNotificationSync);
+    }
+
+    bool keyPressed(const juce::KeyPress& key) override
+    {
+        if (!key.isKeyCode(juce::KeyPress::escapeKey) || !onBack) return false;
+        onBack();
+        return true;
+    }
+
+private:
+    void componentMovedOrResized(juce::Component&, bool, bool resized) override
+    {
+        if (resized) syncScroll();
+    }
+
+    int maxScroll() const
+    {
+        const auto* content = viewport.getViewedComponent();
+        return content != nullptr ? juce::jmax(0, content->getHeight() - viewport.getHeight()) : 0;
+    }
+
+    void syncScroll()
+    {
+        const auto maximum = maxScroll();
+        const auto value = maximum > 0 ? juce::jlimit(0.0, 1.0, double(viewport.getViewPositionY()) / maximum) : 0.0;
+        scrollSlider.setValue(value, juce::dontSendNotification);
+        scrollControl.setInteractionEnabled(maximum > 0);
+        scrollControl.repaint();
+    }
+
+    class Viewport final : public juce::Viewport
+    {
+    public:
+        std::function<void()> onViewChanged;
+        void visibleAreaChanged(const juce::Rectangle<int>&) override
+        { if (onViewChanged) onViewChanged(); }
+        void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override {}
+    };
+    Viewport viewport;
+    ControlButton back { "BACK" };
+    juce::Slider scrollSlider;
+    NumericValueBox scrollControl { scrollSlider };
+    AnaDockToggle invertShow { "vertical-scroll-invert-show" };
+};
+
+class SettingsWindowContent final : public juce::Component, private juce::Timer
 {
     static constexpr int frameThickness = 2;
 
 public:
     void paint(juce::Graphics& g) override { g.fillAll(ana::ui::square::panelBackground); }
     void paintOverChildren(juce::Graphics& g) override
-    { NumericValueBox::paintRangeIndicators(g,*this); g.setColour(ana::ui::background); g.drawRect(getLocalBounds(),frameThickness); }
+    {
+        NumericValueBox::paintRangeIndicators(g, *this);
+        paintSearchHighlight(g);
+        if (!dock.dockOnly()) controlHelp.paint(g, *this);
+        g.setColour(ana::ui::background);
+        g.drawRect(getLocalBounds(), frameThickness);
+    }
     explicit SettingsWindowContent(SettingsPanel& panelIn)
         : dock(panelIn.getProcessor(),panelIn), panel(panelIn)
     {
@@ -120,45 +263,41 @@ public:
         panel.getProperties().set("externalSettingsFrame",true);
         addAndMakeVisible(panel);
         addAndMakeVisible(dock);
-        addAndMakeVisible(keepOnTop);
-        keepOnTop.setMouseCursor(juce::MouseCursor::NormalCursor);
+        getProperties().set(ana::ui::square::invertShowProperty, dock.isInvertShowEnabled());
+        dock.onInvertShowChanged = [this](bool enabled)
+        {
+            getProperties().set(ana::ui::square::invertShowProperty, enabled);
+            if (snapshotsPage != nullptr) snapshotsPage->setInvertShow(enabled);
+        };
         addMouseListener(this, true);
+        startTimerHz(40);
     }
+
+    ~SettingsWindowContent() override { stopTimer(); }
 
     void showPopup(const juce::Rectangle<int> anchorBounds,
                    const juce::StringArray& choices,
-                   const std::vector<bool>& enabledChoices,
                    const int selectedIndex,
-                   std::function<void(int)> onSelect,
-                   std::unique_ptr<ChoicePopup>* slot = nullptr)
+                   std::function<void(int)> onSelect)
     {
         dismissChoicePrompt();
         dismissResetPrompt();
 
         juce::Component::SafePointer<SettingsWindowContent> safeContent(this);
-        auto popup = std::make_unique<ChoicePopup>(
-            anchorBounds, choices, enabledChoices, selectedIndex,
-            [safeContent, select = std::move(onSelect)] (const int index) mutable
+        choicePrompt = std::make_unique<ChoicePopup>(
+            anchorBounds, choices, std::vector<bool>{}, selectedIndex,
+            [safeContent, select = std::move(onSelect)] (const int index)
             {
                 if (safeContent != nullptr && select != nullptr)
                     select(index);
             },
-            [safeContent, slot]
+            [safeContent]
             {
-                if (safeContent == nullptr)
-                    return;
-                if (slot == nullptr || slot == &safeContent->choicePrompt)
-                    safeContent->dismissChoicePrompt();
-                else
-                    safeContent->dismissResetPrompt();
+                if (safeContent != nullptr) safeContent->dismissChoicePrompt();
             });
-        addAndMakeVisible(*popup);
-        popup->setBounds(getLocalBounds());
-        popup->toFront(true);
-        if (slot == nullptr)
-            choicePrompt = std::move(popup);
-        else
-            *slot = std::move(popup);
+        addAndMakeVisible(*choicePrompt);
+        choicePrompt->setBounds(getLocalBounds());
+        choicePrompt->toFront(true);
     }
 
     void showAboutPopup(AboutPopup& popup)
@@ -171,6 +310,59 @@ public:
         popup.grabKeyboardFocus();
     }
 
+    void showSlotsPopup()
+    {
+        if (slotsPage == nullptr)
+        {
+            slotsPage = std::make_unique<SettingsPage>(searchableSlots());
+            slotsPage->onClose = [this] { slotsList->cancelMove(); };
+        }
+        showPage(*slotsPage);
+    }
+
+    void showSnapshotsPopup(juce::Component& snapshots, std::function<void()> onClose)
+    {
+        if (snapshotsPage == nullptr)
+        {
+            snapshotsPage = std::make_unique<SettingsPage>(snapshots);
+            snapshotsPage->onClose = std::move(onClose);
+            snapshotsPage->enableInvertShow(dock.isInvertShowEnabled());
+            snapshotsPage->onInvertShow = [this](bool enabled) { dock.setInvertShow(enabled); };
+        }
+        showPage(*snapshotsPage);
+    }
+
+    std::function<void()> onContentSizeChanged;
+
+    int naturalHeight() const
+    {
+        return panel.naturalHeight() + ControlDock::expandedHeight;
+    }
+
+    void addPageSearchResults(juce::Component& snapshots, std::vector<ana::ui::SettingsSearch::Result>& results)
+    {
+        using Search = ana::ui::SettingsSearch;
+        Search::appendControls(results, searchableSlots(), "SLOTS", Search::Page::slots);
+        Search::appendControls(results, snapshots, "SNAP SHOTS", Search::Page::snapshots);
+    }
+
+    void revealSearchResult(juce::Component& target)
+    {
+        ana::ui::SettingsSearch::reveal(target, *this);
+        searchTarget = &target;
+        searchStarted = juce::Time::getMillisecondCounter();
+        repaint();
+    }
+
+    void dismissPage()
+    {
+        if (activePage == nullptr) return;
+        auto* page = std::exchange(activePage, nullptr);
+        page->hide();
+        resized();
+        if (onContentSizeChanged) onContentSizeChanged();
+    }
+
     void showChoicePrompt(ParameterControl& control)
     {
         const auto choices = control.getChoiceNames();
@@ -178,7 +370,7 @@ public:
             return;
 
         juce::Component::SafePointer<ParameterControl> safeControl(&control);
-        showPopup(getLocalArea(&control, control.getValueBounds()), choices, {}, control.getSelectedChoiceIndex(),
+        showPopup(getLocalArea(&control, control.getValueBounds()), choices, control.getSelectedChoiceIndex(),
                   [safeControl] (const int selectedIndex)
                   {
                       if (safeControl != nullptr)
@@ -216,18 +408,18 @@ public:
     void resized() override
     {
         auto area=getLocalBounds();
-        panel.setVisible(!dock.dockOnly());
-        if(dock.dockOnly()) { panel.setBounds({}); dock.setBounds(area); }
-        else { dock.setBounds(area.removeFromBottom(96)); area.removeFromBottom(8); panel.setBounds(area); }
-        keepOnTop.setVisible(!dock.dockOnly());
-        if (keepOnTop.isVisible())
+        panel.setVisible(!dock.dockOnly() && activePage == nullptr);
+        dock.setVisible(activePage == nullptr);
+        if (activePage != nullptr)
         {
-            const auto column = getLocalArea(&panel, panel.getScrollBarColumn());
-            constexpr int width = 12, height = 6;
-            const auto gapTop = getLocalBounds().getY() + frameThickness;
-            const auto gap = column.getY() - gapTop;
-            keepOnTop.setBounds(column.getCentreX() - width / 2,
-                               gapTop + (gap - height) / 2, width, height);
+            activePage->setBounds(area);
+            activePage->toFront(false);
+        }
+        if(dock.dockOnly()) { panel.setBounds({}); dock.setBounds(area); }
+        else
+        {
+            dock.setBounds(area.removeFromBottom(ControlDock::expandedHeight));
+            panel.setBounds(area);
         }
         if (about != nullptr) { about->setBounds(getLocalBounds()); about->toFront(true); }
         if (choicePrompt != nullptr)
@@ -244,19 +436,107 @@ public:
 
 public:
     ControlDock dock;
-    AnaDockToggle keepOnTop { "Keep settings on top" };
 private:
+    SlotsPanel& searchableSlots()
+    {
+        if (slotsList == nullptr)
+        {
+            slotsList = std::make_unique<SlotsPanel>(panel.getProcessor().getHostSlots());
+            slotsList->setSize(0, SlotsPanel::contentHeight);
+        }
+        return *slotsList;
+    }
+
+    void paintSearchHighlight(juce::Graphics& g)
+    {
+        if (searchTarget == nullptr || !searchTarget->isShowing()) return;
+        const auto elapsed = juce::Time::getMillisecondCounter() - searchStarted;
+        if (elapsed >= 1100 || (elapsed / 140) % 2 != 0) return;
+        const juce::Graphics::ScopedSaveState state(g);
+        for (auto* parent = searchTarget->getParentComponent(); parent != nullptr && parent != this; parent = parent->getParentComponent())
+            if (dynamic_cast<juce::Viewport*>(parent) != nullptr)
+                g.reduceClipRegion(getLocalArea(parent, parent->getLocalBounds()));
+        g.setColour(ana::ui::white);
+        g.drawRect(getLocalArea(searchTarget, searchTarget->getLocalBounds()), 2);
+    }
+
+    void showPage(SettingsPage& page)
+    {
+        panel.dismissParameterEditors();
+        dismissChoicePrompt();
+        dismissResetPrompt();
+        if (activePage != nullptr && activePage != &page) activePage->hide();
+        activePage = &page;
+        page.onBack = [this] { dismissPage(); };
+        addAndMakeVisible(page);
+        resized();
+        page.toFront(true);
+        page.grabKeyboardFocus();
+        if (onContentSizeChanged) onContentSizeChanged();
+    }
+
+    void timerCallback() override
+    {
+       #if JUCE_MAC
+        updateNativeHover();
+       #endif
+        if (isShowing())
+        {
+            if (activePage != nullptr) dock.refreshInvertShow();
+            if (onContentSizeChanged) onContentSizeChanged();
+        }
+        controlHelp.update(*this, !dock.dockOnly());
+        if (searchTarget != nullptr)
+        {
+            repaint(getLocalArea(searchTarget, searchTarget->getLocalBounds()));
+            if (juce::Time::getMillisecondCounter() - searchStarted >= 1100) searchTarget = nullptr;
+        }
+    }
+
+   #if JUCE_MAC
+    void updateNativeHover()
+    {
+        auto* window = getTopLevelComponent();
+        const auto screen = juce::Desktop::getMousePosition();
+        const auto point = getLocalPoint(nullptr, screen);
+        const auto active = isShowing() && getLocalBounds().contains(point)
+            && ana::ui::hiddenValueDrags == 0 && auxiliaryWindowIsUnderPointer(*window);
+        window->getProperties().set(ana::ui::auxiliaryPointerInside, active);
+        auto* target = active ? getComponentAt(point) : nullptr;
+        if (target == hoverTarget.getComponent() && point == lastHoverPoint) return;
+
+        const auto repaintPath = [this](juce::Component* component)
+        {
+            for (; component != nullptr && component != this; component = component->getParentComponent())
+                if (dynamic_cast<NumericValueBox*>(component) != nullptr
+                    || dynamic_cast<ControlButton*>(component) != nullptr
+                    || dynamic_cast<AnaDockToggle*>(component) != nullptr
+                    || dynamic_cast<SlotIndicator*>(component) != nullptr
+                    || dynamic_cast<EllipsisLabel*>(component) != nullptr)
+                    component->repaint();
+        };
+        if (hoverTarget.getComponent() != target) repaintPath(hoverTarget);
+        repaintPath(target);
+        hoverTarget = target;
+        lastHoverPoint = point;
+    }
+
+    juce::Component::SafePointer<juce::Component> hoverTarget;
+    juce::Point<int> lastHoverPoint;
+   #endif
+
     void mouseEnter(const juce::MouseEvent& event) override { refreshTopGapCursor(event); }
     void mouseMove(const juce::MouseEvent& event) override { refreshTopGapCursor(event); }
 
     void refreshTopGapCursor(const juce::MouseEvent& event)
     {
-        if (dock.dockOnly() || event.mods.isAnyMouseButtonDown())
+        if (dock.dockOnly() || activePage != nullptr
+            || event.mods.isAnyMouseButtonDown() || ana::ui::hiddenValueDrags > 0)
             return;
 
         const auto position = event.getEventRelativeTo(this).getPosition();
-        const auto column = getLocalArea(&panel, panel.getScrollBarColumn());
-        if (getLocalBounds().withBottom(column.getY()).contains(position))
+        const auto viewportTop = getLocalPoint(&panel, juce::Point<int>(0, panel.getScrollViewportTop())).y;
+        if (getLocalBounds().withBottom(viewportTop).contains(position))
         {
             // The host can change the system cursor independently of JUCE's cached cursor.
             auto mouse = event.source;
@@ -265,7 +545,13 @@ private:
     }
 
     SettingsPanel& panel;
+    ana::ui::ControlHelp controlHelp;
     juce::Component::SafePointer<AboutPopup> about;
+    std::unique_ptr<SlotsPanel> slotsList;
+    std::unique_ptr<SettingsPage> slotsPage, snapshotsPage;
+    SettingsPage* activePage = nullptr;
+    juce::Component::SafePointer<juce::Component> searchTarget;
+    uint32_t searchStarted = 0;
     std::unique_ptr<ChoicePopup> choicePrompt;
     std::unique_ptr<InlineResetPrompt> resetPrompt;
 };
@@ -296,8 +582,7 @@ public:
         gainControl.setNumericControlEnabled(true);
         gainControl.onResetRequested = [this]
         {
-            if (isAvailable() && onGainResetPromptRequested)
-                onGainResetPromptRequested(*this);
+            if (isAvailable()) setGainDb(0.0f);
         };
         addAndMakeVisible(gainControl);
         gainControl.onEditorVisibilityChanged = [this] (bool editing)
@@ -310,35 +595,18 @@ public:
             control->setSlotIndicatorVisible(false);
             addAndMakeVisible(*control);
         }
-        const auto configureCommand = [] (NumericValueBox& control, juce::Slider& slider,
-                                          const juce::String& title, std::function<void()> action)
-        {
-            slider.setRange(0.0, 1.0, 1.0);
-            control.setSquareStyle([title] { return title; });
-            control.setDiscreteChoiceCount(2);
-            control.displayTextProvider = [title] { return title; };
-            control.onChoiceClicked = [&slider, action] (int)
-            {
-                action();
-                slider.setValue(0.0, juce::dontSendNotification);
-            };
-            control.onDiscreteEdited = [&slider, action]
-            {
-                if (slider.getValue() >= 0.5) action();
-                slider.setValue(0.0, juce::dontSendNotification);
-            };
-        };
-        configureCommand(cameraControl, cameraSlider, "SNAP\nSHOT", [this]
+        cameraControl.setDiscreteAction("MAKE\nSNAP", [this]
         {
             if (isAvailable() && specView.captureSnapshot(snapshotIndex))
             {
                 setHidden(false);
                 exportControl.setInteractionEnabled(true);
+                if (onSnapshotDataChanged) onSnapshotDataChanged();
             }
         });
-        configureCommand(exportControl, exportSlider, "EXP", [this]
+        exportControl.setDiscreteAction("EXPORT\nONE", [this]
         { if (isAvailable() && onExportRequested) onExportRequested(*this); });
-        configureCommand(importControl, importSlider, "IMP\nONE", [this]
+        importControl.setDiscreteAction("IMPORT\nONE", [this]
         { if (isAvailable() && onImportRequested) onImportRequested(*this); });
 
         colourSlider.setRange(0.0, double(snapshotColourOptions.size() - 1), 1.0);
@@ -355,15 +623,20 @@ public:
         colourControl.onDiscreteEdited = [this]
         { if (isAvailable()) setColourIndex(juce::roundToInt(colourSlider.getValue())); };
 
-        visibilityControl.setSquareStyle([] { return juce::String("SNAP\nHIDE"); });
+        visibilityControl.setSquareStyle([] { return juce::String("VISI\nBILITY"); });
         visibilitySlider.setRange(0.0, 1.0, 1.0);
         visibilityControl.setDiscreteChoiceCount(2);
+        visibilitySlider.onValueChange = [this]
+        {
+            if (isAvailable()) specView.setSnapshotVisible(snapshotIndex, visibilitySlider.getValue() >= 0.5);
+        };
         visibilityControl.onChoiceClicked = [this](int)
-        { if (isAvailable()) setHidden(specView.isSnapshotVisible(snapshotIndex)); };
-        visibilityControl.onDiscreteEdited = [this]
-        { if (isAvailable()) setHidden(visibilitySlider.getValue() >= 0.5); };
+        {
+            if (isAvailable())
+                visibilitySlider.setValue(1.0 - visibilitySlider.getValue(), juce::sendNotificationSync);
+        };
         visibilityControl.displayTextProvider = [this]
-        { return specView.isSnapshotVisible(snapshotIndex) ? juce::String("HIDE") : juce::String("SHOW"); };
+        { return visibilitySlider.getValue() >= 0.5 ? juce::String("VISIBLE") : juce::String("HIDDEN"); };
 
         // Stable action IDs are used when the user pins controls in the dock.
         cameraControl.setName("snapshots.shot");
@@ -377,17 +650,29 @@ public:
     void resized() override
     {
         using namespace ana::ui::square;
+        const auto visibleColumns = juce::jmax(1, (getWidth() + spacing) / (size + spacing));
         std::array<juce::Component*, 6> controls {
-            &cameraControl, &colourControl, &exportControl,
-            &importControl, &visibilityControl, &gainControl
+            &cameraControl, &gainControl, &colourControl,
+            &visibilityControl, &importControl, &exportControl
         };
-        for (size_t index = 0; index < controls.size(); ++index)
-            controls[index]->setBounds(static_cast<int>(index) * (size + spacing),
-                                        0, size, size);
+        for (int index = 0; index < static_cast<int>(controls.size()); ++index)
+            controls[static_cast<size_t>(index)]->setBounds(
+                (index % visibleColumns) * (size + spacing),
+                (index / visibleColumns) * (size + spacing), size, size);
     }
 
     juce::Array<juce::Component*> dockableControls()
     { return { &cameraControl, &visibilityControl }; }
+    void dismissEditor() { gainControl.hideEditor(true); }
+    void beginReorder() { dismissEditor(); gainAttachment.reset(); }
+    void finishReorder(size_t first, size_t last)
+    {
+        auto& parameters = specView.getProcessor().getParameters();
+        for (auto index = first; index <= last && index < 64; ++index)
+            if (auto* parameter = parameters.getParameter(snapshotGainId(index)))
+                parameter->setValueNotifyingHost(parameter->convertTo0to1(specView.getSnapshotGain(index)));
+        bindGainAttachment();
+    }
 
     size_t getSnapshotIndex() const noexcept { return snapshotIndex; }
     void setSnapshotIndex(const size_t newSnapshotIndex)
@@ -412,7 +697,6 @@ public:
     }
     int getColourIndex() const noexcept { return colourIndex; }
     juce::String getSnapshotName() const { return specView.getSnapshotName(snapshotIndex); }
-    juce::Rectangle<int> getGainControlBounds() const noexcept { return gainControl.getBounds(); }
 
     void setColourIndex(const int newIndex)
     {
@@ -438,7 +722,7 @@ public:
     void syncFromSnapshot()
     {
         const auto hidden = !specView.isSnapshotVisible(snapshotIndex);
-        visibilitySlider.setValue(hidden ? 1.0 : 0.0, juce::dontSendNotification);
+        visibilitySlider.setValue(hidden ? 0.0 : 1.0, juce::dontSendNotification);
         visibilityControl.repaint();
         syncGainFromSnapshot();
         const auto snapshotColour = specView.getSnapshotColour(snapshotIndex);
@@ -455,7 +739,7 @@ public:
 
     std::function<void(SnapshotRow&)> onImportRequested;
     std::function<void(SnapshotRow&)> onExportRequested;
-    std::function<void(SnapshotRow&)> onGainResetPromptRequested;
+    std::function<void()> onSnapshotDataChanged;
     std::function<void(bool)> onTextEditingChanged;
 
 private:
@@ -464,7 +748,7 @@ private:
     void setHidden(bool hidden)
     {
         specView.setSnapshotVisible(snapshotIndex, !hidden);
-        visibilitySlider.setValue(hidden ? 1.0 : 0.0, juce::dontSendNotification);
+        visibilitySlider.setValue(hidden ? 0.0 : 1.0, juce::dontSendNotification);
         visibilityControl.repaint();
     }
     void bindGainAttachment()
@@ -509,69 +793,112 @@ private:
 class SnapshotNameTile final : public juce::Component
 {
 public:
-    SnapshotNameTile(SpecView& view, size_t indexIn)
-        : specView(view), index(indexIn)
+    SnapshotNameTile(SpecView& view, size_t indexIn) : specView(view), index(indexIn)
     {
-        getProperties().set("emptyEditorBackground", true);
+        getProperties().set("controlHelp", "SNAPSHOT. Click to select it or drag to change its position.");
         label.setFont(ana::ui::makeFont());
-        label.setJustificationType(juce::Justification::centredLeft);
+        label.setJustificationType(juce::Justification::centred);
         label.setColour(juce::Label::textWhenEditingColourId, ana::ui::background);
         label.setColour(juce::TextEditor::highlightColourId, ana::ui::background);
         label.setColour(juce::TextEditor::highlightedTextColourId, ana::ui::white);
         label.setColour(juce::CaretComponent::caretColourId, ana::ui::background);
-        label.setBorderSize(juce::BorderSize<int>(0, ana::ui::gap.pixels(), 0, ana::ui::gap.pixels()));
-        label.setDrawBackground(true);
-        label.setHoverEnabled(false);
         label.setEditable(false, false, false);
-        label.setInterceptsMouseClicks(false, true); // Route clicks and wheel to the tile.
-        label.setTooltip("CLICK TO SELECT");
         label.onTextChange = [this]
         {
             auto name = label.getText().trim().substring(0, maximumSnapshotNameLength);
-            if (name.isEmpty())
-                name = "SNAPSHOT " + juce::String(static_cast<int>(index + 1));
+            if (name.isEmpty()) name = defaultName();
             specView.setSnapshotName(index, name);
+            getProperties().set("searchTitle", name);
             if (name != label.getText()) label.setText(name, juce::dontSendNotification);
+            repaint();
         };
-        label.onEditorVisibilityChanged = [this] (bool editing)
-        { if (onTextEditingChanged) onTextEditingChanged(editing); };
-        addAndMakeVisible(label);
+        label.onEditorVisibilityChanged = [this](bool editing)
+        {
+            label.setVisible(editing);
+            if (onTextEditingChanged) onTextEditingChanged(editing);
+            repaint();
+        };
+        addChildComponent(label);
         refresh();
     }
-    void resized() override { label.setBounds(getLocalBounds()); }
+
+    ~SnapshotNameTile() override
+    {
+        if (dragging) beginDragAutoRepeat(0);
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        using namespace ana::ui::square;
+        const auto bounds = getLocalBounds();
+        const auto textArea = textBounds(bounds, false);
+        paintBody(g, bounds);
+        const auto editing = label.isBeingEdited();
+        const auto hovered = hover.ready(textArea, !dragging && !editing);
+        paintTextButton(g, textArea, hovered, dragging || pressed || selected || editing, true);
+        if (!editing && drawCaption(g, label.getText(), textArea, captionClock.elapsed(label.getText())))
+            ana::ui::scheduleMarqueeRepaint(*this, marqueePending);
+    }
+
+    void resized() override { label.setBounds(ana::ui::square::textBounds(getLocalBounds(), false)); }
     void setSnapshotIndex(size_t newIndex) { index = newIndex; refresh(); }
     size_t getSnapshotIndex() const noexcept { return index; }
     void refresh()
     {
         auto name = specView.getSnapshotName(index);
-        if (name.isEmpty()) name = "SNAPSHOT " + juce::String(static_cast<int>(index + 1));
-        label.setText(name, juce::dontSendNotification);
+        label.setText(name.isNotEmpty() ? name : defaultName(), juce::dontSendNotification);
+        getProperties().set("searchTitle", label.getText());
+        repaint();
     }
-    void beginRename() { label.showEditor(); }
-    void setSelected(bool selected)
+    void beginRename() { label.setVisible(true); label.showEditor(); }
+    void dismissEditor() { label.hideEditor(true); }
+    void setSelected(bool value) { selected = value; repaint(); }
+    void cancelDrag()
     {
-        label.setColour(juce::Label::backgroundColourId, selected ? juce::Colour(0xffffffff) : ana::ui::dark);
-        label.setColour(juce::Label::textColourId, selected ? juce::Colour(0xff222222) : ana::ui::white);
-        label.setColour(juce::Label::outlineColourId,
-                        selected ? ana::ui::white : snapshotFieldBorderColour);
-        label.repaint();
+        if (dragging) beginDragAutoRepeat(0);
+        dragging = pressed = false;
+        setMouseCursor(juce::MouseCursor::NormalCursor);
+        repaint();
     }
+
     std::function<void(size_t)> onSelected;
     std::function<void(bool)> onTextEditingChanged;
-    std::function<void(const juce::MouseEvent&, const juce::MouseWheelDetails&)> onWheel;
+    std::function<void(SnapshotNameTile&, const juce::MouseEvent&, bool)> onDrag;
+
 private:
+    juce::String defaultName() const { return "SNAPS " + juce::String(static_cast<int>(index + 1)); }
     void mouseDown(const juce::MouseEvent& event) override
     {
-        if (!event.mods.isLeftButtonDown()) return;
+        if (!event.mods.isLeftButtonDown() || event.mods.isPopupMenu()) return;
+        pressed = true;
         if (onSelected) onSelected(index);
+        repaint();
     }
-    void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override
+    void mouseDrag(const juce::MouseEvent& event) override
     {
-        if (onWheel) onWheel(event, wheel);
+        if (!pressed || (!dragging && event.getDistanceFromDragStart() < 4)) return;
+        if (!dragging)
+        {
+            dragging = true;
+            setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+            beginDragAutoRepeat(40);
+            repaint();
+        }
+        if (onDrag) onDrag(*this, event, false);
     }
+    void mouseUp(const juce::MouseEvent& event) override
+    {
+        const auto wasDragging = dragging;
+        cancelDrag();
+        if (wasDragging && onDrag) onDrag(*this, event, true);
+    }
+
     SpecView& specView;
     size_t index;
     EllipsisLabel label;
+    ana::ui::square::Hover hover { *this };
+    ana::ui::square::CaptionClock captionClock;
+    bool selected = false, pressed = false, dragging = false, marqueePending = false;
 };
 
 class SnapshotsWindowContent final : public juce::Component
@@ -583,54 +910,33 @@ public:
         setName("unit.snapshots");
         getProperties().set("emptyEditorBackground", true);
         setOpaque(false);
-        const auto commandControl = [] (NumericValueBox& control, juce::Slider& slider,
-                                        const juce::String& title, std::function<void()> action)
-        {
-            slider.setRange(0.0, 1.0, 1.0);
-            control.setSquareStyle([title] { return title; });
-            control.displayTextProvider = [title] { return title; };
-            control.setNumericControlEnabled(false);
-            control.setDiscreteChoiceCount(2);
-            control.setSlotIndicatorVisible(false);
-            control.onChoiceClicked = [action, &slider] (int)
-            { action(); slider.setValue(0.0, juce::dontSendNotification); };
-            control.onDiscreteEdited = [action, &slider]
-            {
-                if (slider.getValue() >= 0.5) action();
-                slider.setValue(0.0, juce::dontSendNotification);
-            };
-        };
-        commandControl(addControl, addSlider, "ADD", [this] { addSnapshotRow(); });
+        addControl.setDiscreteAction("ADD", [this] { addSnapshotRow(); });
         addAndMakeVisible(addControl);
-        commandControl(bulkImportControl, bulkImportSlider, "IMP\nALL", [this] { beginBulkSnapshotImport(); });
+        bulkImportControl.setDiscreteAction("IMPORT\nALL", [this] { beginBulkSnapshotImport(); });
         addAndMakeVisible(bulkImportControl);
-        commandControl(deleteControl, deleteSlider, "DELETE", [this]
+        bulkExportControl.setDiscreteAction("EXPORT\nALL", [this] { beginBulkSnapshotExport(); });
+        addAndMakeVisible(bulkExportControl);
+        deleteControl.setDiscreteAction("DELETE", [this]
         { if (hasSelection()) deleteSnapshotRow(selectedSnapshot); });
         addAndMakeVisible(deleteControl);
-        commandControl(renameControl, renameSlider, "RENAME", [this]
+        renameControl.setDiscreteAction("RENAME", [this]
         {
             if (hasSelection() && selectedSnapshot < snapshotRows.size())
+            {
+                revealSelected();
                 snapshotRows[selectedSnapshot]->beginRename();
+            }
         });
         addAndMakeVisible(renameControl);
+        actionsRow.onSnapshotDataChanged = [this] { refreshBulkExport(); };
 
         actionsRow.onImportRequested = [this](SnapshotRow&)
         { clearInteractionSelection(); beginSnapshotImport(); };
         actionsRow.onExportRequested = [this](SnapshotRow&)
         { clearInteractionSelection(); beginSnapshotExport(); };
-        actionsRow.onGainResetPromptRequested = [this](SnapshotRow& row)
-        { showGainResetPrompt(row); };
         actionsRow.onTextEditingChanged = [this](bool editing)
         { if (onTextEditingChanged) onTextEditingChanged(editing); };
         addAndMakeVisible(actionsRow);
-
-        rowsContent.getProperties().set("emptyEditorBackground", true);
-        rowsViewport.getProperties().set("emptyEditorBackground", true);
-        rowsViewport.setViewedComponent(&rowsContent, false);
-        rowsViewport.setScrollBarsShown(false, false, true, false);
-        rowsViewport.setWantsKeyboardFocus(false);
-        rowsViewport.setMouseClickGrabsKeyboardFocus(false);
-        addAndMakeVisible(rowsViewport);
 
         specView.onSnapshotStateRestored = [this] { restoreSnapshotRows(); };
         restoreSnapshotRows();
@@ -639,7 +945,6 @@ public:
     ~SnapshotsWindowContent() override
     {
         specView.onSnapshotStateRestored = nullptr;
-        rowsViewport.setViewedComponent(nullptr, false);
     }
 
     juce::Array<juce::Component*> dockableControls()
@@ -651,55 +956,52 @@ public:
     void resized() override
     {
         using namespace ana::ui::square;
-        auto area = getLocalBounds();
-        auto row = area.removeFromTop(size);
-        addControl.setBounds(row.removeFromLeft(size));
-        row.removeFromLeft(spacing);
-        bulkImportControl.setBounds(row.removeFromLeft(size));
-        area.removeFromTop(spacing);
-        actionsRow.setBounds(area.removeFromTop(size));
-        area.removeFromTop(spacing);
-        row = area.removeFromTop(size);
-        deleteControl.setBounds(row.removeFromLeft(size));
-        row.removeFromLeft(spacing);
-        renameControl.setBounds(row.removeFromLeft(size));
-        area.removeFromTop(spacing);
-        rowsViewport.setBounds(area);
-
-        const auto stride = ana::ui::controlHeight + spacing;
-        const auto rowsHeight = snapshotRows.empty()
-            ? 0 : static_cast<int>(snapshotRows.size()) * stride - spacing;
-        rowsContent.setSize(std::max(1, area.getWidth()), std::max(area.getHeight(), rowsHeight));
-        auto listRow = rowsContent.getLocalBounds();
-        for (auto& snapshot : snapshotRows)
-        {
-            snapshot->setBounds(listRow.removeFromTop(ana::ui::controlHeight));
-            listRow.removeFromTop(spacing);
-        }
-
-        if (gainResetPrompt != nullptr)
-        { gainResetPrompt->setBounds(getLocalBounds()); gainResetPrompt->toFront(true); }
+        constexpr int stride = size + spacing;
+        const auto visibleColumns = gridColumns();
+        const auto position = [visibleColumns](int index)
+        { return juce::Rectangle<int>((index % visibleColumns) * stride, (index / visibleColumns) * stride, size, size); };
+        addControl.setBounds(position(0));
+        deleteControl.setBounds(position(1));
+        renameControl.setBounds(position(2));
+        bulkImportControl.setBounds(position(4));
+        bulkExportControl.setBounds(position(5));
+        const auto actionHeight = actionRows() * stride;
+        actionsRow.setBounds(0, actionHeight, getWidth(), actionHeight - spacing);
+        for (size_t index = 0; index < snapshotRows.size(); ++index)
+            snapshotRows[index]->setBounds(position(static_cast<int>(index)).translated(0, 2 * actionHeight));
+        updateHeight();
     }
 
-    void dismissGainResetPrompt() { gainResetPrompt.reset(); }
-
     std::function<void(bool)> onTextEditingChanged;
-    std::function<void(int)> onPreferredHeightChanged;
 
-    int preferredEmbeddedHeight() const noexcept
+    void dismissEditors()
     {
-        const int count = juce::jmax(1, static_cast<int>(snapshotRows.size()));
-        const int gap = ana::ui::square::spacing;
-        return 3 * ana::ui::square::size + 3 * gap
-            + count * ana::ui::controlHeight + (count - 1) * gap;
+        cancelSnapshotDrag();
+        actionsRow.dismissEditor();
+        for (auto& row : snapshotRows) row->dismissEditor();
     }
 
 private:
     static constexpr size_t invalidIndex = static_cast<size_t>(-1);
     bool hasSelection() const noexcept
     { return selectedSnapshot < specView.getSnapshotCount(); }
-    void notifyPreferredHeightChanged()
-    { if (onPreferredHeightChanged) onPreferredHeightChanged(preferredEmbeddedHeight()); }
+    int gridColumns() const
+    {
+        using namespace ana::ui::square;
+        return juce::jmax(1, (getWidth() + spacing) / (size + spacing));
+    }
+
+    int actionRows() const { return (6 + gridColumns() - 1) / gridColumns(); }
+
+    void updateHeight()
+    {
+        using namespace ana::ui::square;
+        const auto count = static_cast<int>(snapshotRows.size());
+        const auto visibleColumns = gridColumns();
+        const auto rows = (count + visibleColumns - 1) / visibleColumns;
+        const auto height = (2 * actionRows() + rows) * (size + spacing) - spacing;
+        if (getHeight() != height) setSize(getWidth(), height);
+    }
 
     void selectSnapshot(size_t index)
     {
@@ -714,7 +1016,7 @@ private:
 
     void restoreSnapshotRows()
     {
-        dismissGainResetPrompt();
+        cancelSnapshotDrag();
         const auto previousSelection = selectedSnapshot;
         snapshotRows.clear();
         for (size_t index = 0; index < specView.getSnapshotCount(); ++index)
@@ -730,92 +1032,118 @@ private:
             renameControl.setInteractionEnabled(false);
         }
         resized();
+        refreshBulkExport();
         revealSelected();
-        notifyPreferredHeightChanged();
     }
 
     void revealSelected()
     {
         if (!hasSelection()) return;
-        const int bottom = static_cast<int>(selectedSnapshot) *
-            (ana::ui::controlHeight + ana::ui::square::spacing) + ana::ui::controlHeight;
-        if (bottom > rowsViewport.getViewPosition().y + rowsViewport.getHeight())
-            rowsViewport.setViewPosition(0, bottom - rowsViewport.getHeight());
+        auto* viewport = findParentComponentOfClass<juce::Viewport>();
+        if (viewport == nullptr || viewport->getViewedComponent() == nullptr) return;
+        const auto bounds = viewport->getViewedComponent()->getLocalArea(this, snapshotRows[selectedSnapshot]->getBounds());
+        const auto position = viewport->getViewPositionY();
+        if (bounds.getY() < position)
+            viewport->setViewPosition(0, bounds.getY());
+        else if (bounds.getBottom() > position + viewport->getHeight())
+            viewport->setViewPosition(0, bounds.getBottom() - viewport->getHeight());
     }
 
     void addNameTile(size_t index)
     {
         auto row = std::make_unique<SnapshotNameTile>(specView, index);
         row->onSelected = [this](size_t selected) { selectSnapshot(selected); };
-        row->onWheel = [this](const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel)
-        {
-            // Scroll snapshot names when possible; at either end pass the wheel to
-            // the enclosing Settings viewport instead of trapping it on a tile.
-            auto* viewed = rowsViewport.getViewedComponent();
-            const auto maximum = viewed != nullptr
-                ? juce::jmax(0, viewed->getHeight() - rowsViewport.getHeight()) : 0;
-            const auto delta = std::abs(wheel.deltaY) >= std::abs(wheel.deltaX)
-                ? wheel.deltaY : -wheel.deltaX;
-            const auto position = rowsViewport.getViewPosition().y;
-            const bool canScrollNames = maximum > 0 && delta != 0.0f
-                && !((delta > 0.0f && position == 0)
-                    || (delta < 0.0f && position >= maximum));
-            if (canScrollNames)
-            {
-                rowsViewport.mouseWheelMove(event, wheel);
-                return;
-            }
-            for (auto* parent = getParentComponent(); parent != nullptr;
-                 parent = parent->getParentComponent())
-                if (auto* settings = dynamic_cast<SettingsViewport*>(parent))
-                {
-                    settings->mouseWheelMove(event, wheel);
-                    break;
-                }
-        };
+        row->onDrag = [this](SnapshotNameTile& tile, const juce::MouseEvent& event, bool released)
+        { dragSnapshot(tile, event, released); };
         row->onTextEditingChanged = [this](bool editing)
         { if (onTextEditingChanged) onTextEditingChanged(editing); };
-        rowsContent.addAndMakeVisible(*row);
+        addAndMakeVisible(*row);
         snapshotRows.push_back(std::move(row));
+    }
+
+    void moveTile(size_t from, size_t to)
+    {
+        if (from == to) return;
+        const auto source = snapshotRows.begin() + static_cast<std::ptrdiff_t>(from);
+        const auto destination = snapshotRows.begin() + static_cast<std::ptrdiff_t>(to);
+        if (source < destination) std::rotate(source, source + 1, destination + 1);
+        else std::rotate(destination, source, source + 1);
+        resized();
+    }
+
+    void cancelSnapshotDrag()
+    {
+        if (dragPosition == invalidIndex) return;
+        auto& tile = *snapshotRows[dragPosition];
+        tile.cancelDrag();
+        moveTile(dragPosition, tile.getSnapshotIndex());
+        dragPosition = invalidIndex;
+    }
+
+    void dragSnapshot(SnapshotNameTile& tile, const juce::MouseEvent& event, bool released)
+    {
+        using namespace ana::ui::square;
+        constexpr int stride = size + spacing;
+        const auto from = tile.getSnapshotIndex();
+        if (dragPosition == invalidIndex) dragPosition = from;
+        const auto screen = event.source.getScreenPosition();
+        auto* viewport = findParentComponentOfClass<juce::Viewport>();
+        bool insideViewport = viewport != nullptr
+            && viewport->getLocalBounds().toFloat().contains(viewport->getLocalPoint(nullptr, screen));
+        if (insideViewport && !released)
+        {
+            const auto viewportPoint = viewport->getLocalPoint(nullptr, screen).roundToInt();
+            viewport->autoScroll(viewportPoint.x, viewportPoint.y, 2 * spacing, spacing);
+        }
+        const auto point = getLocalPoint(nullptr, screen).roundToInt();
+        const auto gridTop = 2 * actionRows() * stride;
+        const auto overGrid = insideViewport && getLocalBounds().contains(point) && point.y >= gridTop;
+        if (overGrid)
+        {
+            const auto visibleColumns = gridColumns();
+            const auto index = ((point.y - gridTop) / stride) * visibleColumns + juce::jmin(visibleColumns - 1, point.x / stride);
+            const auto to = juce::jmin(static_cast<size_t>(index), snapshotRows.size() - 1);
+            moveTile(dragPosition, to);
+            dragPosition = to;
+        }
+        if (!released) return;
+        if (!overGrid)
+        {
+            cancelSnapshotDrag();
+            return;
+        }
+
+        const auto to = std::exchange(dragPosition, invalidIndex);
+        if (from == to) return;
+        actionsRow.beginReorder();
+        if (!specView.moveSnapshotSlot(from, to))
+        {
+            moveTile(to, from);
+            actionsRow.finishReorder(from, from);
+            return;
+        }
+        for (size_t index = juce::jmin(from, to); index <= juce::jmax(from, to); ++index)
+            snapshotRows[index]->setSnapshotIndex(index);
+        actionsRow.finishReorder(juce::jmin(from, to), juce::jmax(from, to));
+        selectSnapshot(to);
     }
 
     size_t addSnapshotRow()
     {
+        cancelSnapshotDrag();
         const auto index = specView.addSnapshotSlot();
-        specView.setSnapshotName(index, "SNAPSHOT " + juce::String(static_cast<int>(index + 1)));
+        specView.setSnapshotName(index, "SNAPS " + juce::String(static_cast<int>(index + 1)));
         specView.setSnapshotColour(index, ana::ui::graphColour(ana::ui::defaultGraphColourIndex));
         addNameTile(index);
         selectSnapshot(index);
         resized();
         revealSelected();
-        notifyPreferredHeightChanged();
         return index;
-    }
-
-    void showGainResetPrompt(SnapshotRow& row)
-    {
-        if (!hasSelection()) return;
-        dismissGainResetPrompt();
-        const auto anchorBounds = getLocalArea(&row, row.getGainControlBounds());
-        const auto targetIndex = selectedSnapshot;
-        gainResetPrompt = std::make_unique<InlineResetPrompt>(anchorBounds, false,
-            [safeContent = juce::Component::SafePointer<SnapshotsWindowContent>(this), targetIndex]
-            {
-                if (safeContent != nullptr && targetIndex < safeContent->specView.getSnapshotCount())
-                {
-                    safeContent->specView.setSnapshotGain(targetIndex, 0.0f);
-                    if (safeContent->selectedSnapshot == targetIndex)
-                        safeContent->actionsRow.syncFromSnapshot();
-                }
-            },
-            [safeContent = juce::Component::SafePointer<SnapshotsWindowContent>(this)]
-            { if (safeContent != nullptr) safeContent->dismissGainResetPrompt(); });
-        addAndMakeVisible(*gainResetPrompt);
-        gainResetPrompt->setBounds(getLocalBounds()); gainResetPrompt->toFront(true);
     }
 
     void deleteSnapshotRow(size_t index)
     {
+        cancelSnapshotDrag();
         if (index >= snapshotRows.size() || !specView.removeSnapshotSlot(index)) return;
         snapshotRows.erase(snapshotRows.begin() + static_cast<std::ptrdiff_t>(index));
         for (size_t i = index; i < snapshotRows.size(); ++i)
@@ -828,12 +1156,12 @@ private:
             renameControl.setInteractionEnabled(false);
         }
         else selectSnapshot(std::min(index, snapshotRows.size() - 1));
-        resized(); notifyPreferredHeightChanged();
+        resized();
+        refreshBulkExport();
     }
 
     void clearInteractionSelection()
     {
-        dismissGainResetPrompt();
         juce::Component::unfocusAllComponents();
     }
 
@@ -841,7 +1169,7 @@ private:
     {
         const auto startDirectory = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
         snapshotFileChooser = std::make_unique<juce::FileChooser>(
-            "IMPORT SNAPSHOTS", startDirectory, snapshotFileWildcard);
+            "IMPORT SNAPS", startDirectory, snapshotFileWildcard);
         juce::Component::SafePointer<SnapshotsWindowContent> safeContent(this);
         snapshotFileChooser->launchAsync(
             juce::FileBrowserComponent::openMode
@@ -860,16 +1188,56 @@ private:
             });
     }
 
+    bool canExportSnapshots() const
+    {
+        for (size_t index = 0; index < specView.getSnapshotCount(); ++index)
+            if (specView.hasSnapshotData(index)) return true;
+        return false;
+    }
+
+    void refreshBulkExport() { bulkExportControl.setInteractionEnabled(canExportSnapshots()); }
+
+    juce::String snapshotFileStem(size_t index) const
+    {
+        auto stem = juce::File::createLegalFileName(specView.getSnapshotName(index).trim());
+        return stem.isNotEmpty() ? stem : "snapshot";
+    }
+
+    void beginBulkSnapshotExport()
+    {
+        if (!canExportSnapshots()) return;
+        const auto directory = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+        snapshotFileChooser = std::make_unique<juce::FileChooser>("EXPORT ALL SNAPSHOTS", directory, juce::String());
+        juce::Component::SafePointer<SnapshotsWindowContent> safeContent(this);
+        snapshotFileChooser->launchAsync(
+            juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+            [safeContent](const juce::FileChooser& chooser)
+            {
+                if (safeContent == nullptr) return;
+                const auto folder = chooser.getResult();
+                if (!folder.isDirectory()) return;
+                int failed = 0;
+                for (size_t index = 0; index < safeContent->specView.getSnapshotCount(); ++index)
+                {
+                    if (!safeContent->specView.hasSnapshotData(index)) continue;
+                    const auto file = folder.getNonexistentChildFile(
+                        safeContent->snapshotFileStem(index), snapshotFileExtension, false);
+                    if (!safeContent->exportSnapshotToFile(index, file)) ++failed;
+                }
+                if (failed != 0)
+                    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "EXPORT ALL",
+                        juce::String(failed) + " snapshot files could not be saved.");
+            });
+    }
+
     void beginSnapshotExport()
     {
         if (!hasSelection() || !specView.hasSnapshotData(selectedSnapshot)) return;
         const auto index = selectedSnapshot;
-        auto stem = juce::File::createLegalFileName(specView.getSnapshotName(index).trim());
-        if (stem.isEmpty()) stem = "snapshot";
         const auto defaultFile = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-            .getChildFile(stem + snapshotFileExtension);
+            .getChildFile(snapshotFileStem(index) + snapshotFileExtension);
         snapshotFileChooser = std::make_unique<juce::FileChooser>(
-            "EXPORT SNAPSHOT", defaultFile, snapshotFileWildcard);
+            "EXPORT ONE SNAPSHOT", defaultFile, snapshotFileWildcard);
         juce::Component::SafePointer<SnapshotsWindowContent> safeContent(this);
         snapshotFileChooser->launchAsync(
             juce::FileBrowserComponent::saveMode
@@ -890,7 +1258,7 @@ private:
         const auto index = selectedSnapshot;
         const auto startDirectory = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
         snapshotFileChooser = std::make_unique<juce::FileChooser>(
-            "IMPORT SNAPSHOT", startDirectory, snapshotFileWildcard);
+            "IMPORT SNAPS", startDirectory, snapshotFileWildcard);
         juce::Component::SafePointer<SnapshotsWindowContent> safeContent(this);
         snapshotFileChooser->launchAsync(
             juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -926,32 +1294,32 @@ private:
         if (importedName.length() > maximumSnapshotNameLength) return false;
         if (!specView.readSnapshot(index, input)) return false;
         if (importedName.isEmpty())
-            importedName = "SNAPSHOT " + juce::String(static_cast<int>(index + 1));
+            importedName = "SNAPS " + juce::String(static_cast<int>(index + 1));
         specView.setSnapshotName(index, importedName);
         if (index < snapshotRows.size()) snapshotRows[index]->refresh();
         if (index == selectedSnapshot) actionsRow.syncFromSnapshot();
+        refreshBulkExport();
         return true;
     }
 
     SpecView& specView;
-    juce::Slider addSlider, bulkImportSlider, deleteSlider, renameSlider;
+    juce::Slider addSlider, bulkImportSlider, bulkExportSlider, deleteSlider, renameSlider;
     NumericValueBox addControl { addSlider };
     NumericValueBox bulkImportControl { bulkImportSlider };
+    NumericValueBox bulkExportControl { bulkExportSlider };
     SnapshotRow actionsRow;
     NumericValueBox deleteControl { deleteSlider };
     NumericValueBox renameControl { renameSlider };
-    juce::Component rowsContent;
-    SettingsViewport rowsViewport;
     std::vector<std::unique_ptr<SnapshotNameTile>> snapshotRows;
     size_t selectedSnapshot = invalidIndex;
-    std::unique_ptr<InlineResetPrompt> gainResetPrompt;
+    size_t dragPosition = invalidIndex;
     std::unique_ptr<juce::FileChooser> snapshotFileChooser;
 };
 
 class SettingsWindow final : public HostShortcutDocumentWindow
 {
 public:
-    SettingsWindow(SettingsPanel& panel, std::function<void()> closeCallbackIn)
+    SettingsWindow(SettingsPanel& panel, SnapshotsWindowContent& snapshots, std::function<void()> closeCallbackIn)
         : HostShortcutDocumentWindow(ana::ui::square::panelBackground, Side::right),
           panelRef(panel),
           content(panel),
@@ -961,65 +1329,75 @@ public:
         setTitleBarHeight(0);
         setDropShadowEnabled(false);
         setResizable(false, false);
-        setResizeLimits(settingsWindowWidth, settingsWindowWidth,
-                        settingsWindowWidth, maximumSettingsWindowHeight);
-
-        resizeContent = std::make_unique<ana::ui::EdgeResizeContent>(
-            *this, *getConstrainer(), content, false, false);
-        resizeContent->setSize(settingsWindowWidth, settingsWindowWidth);
-        setContentNonOwned(resizeContent.get(), false);
-        resizeContent->getProperties().set("topGapDragOnly",true);
-        enableBackgroundDragging(*resizeContent);
-        setSize(settingsWindowWidth, settingsWindowWidth);
+        content.getProperties().set("topGapDragOnly", true);
+        content.setSize(expandedWidth(), content.naturalHeight());
+        setContentNonOwned(&content, false);
+        enableBackgroundDragging(content);
+        content.onContentSizeChanged = [this] { fitToContent(); };
         panelRef.onTextEditingChanged = [this] (const bool isEditing)
         {
             setTextInputActive(isEditing);
         };
         content.dock.onModeChanged=[this] { applyDockMode(); };
-        content.keepOnTop.onClick = [this]
+        panelRef.onAlwaysOnTopChanged = [this] { restoreAlwaysOnTop(); };
+        panelRef.onOpenSlots = [this]
         {
-            const auto pinned = content.keepOnTop.getToggleState();
-            panelRef.getProcessor().getParameters().state.setProperty(settingsAlwaysOnTopKey, pinned, nullptr);
-            setAuxiliaryAlwaysOnTop(pinned);
+            expandForPage();
+            content.showSlotsPopup();
         };
-        applyDockMode(true);
+        panelRef.onOpenSnapshots = [this, &snapshots]
+        {
+            expandForPage();
+            content.showSnapshotsPopup(snapshots, [&snapshots] { snapshots.dismissEditors(); });
+        };
+        panelRef.appendPageSearchResults = [this, &snapshots](auto& results) { content.addPageSearchResults(snapshots, results); };
+        panelRef.onSearchResult = [this](ana::ui::SettingsSearch::Result result)
+        {
+            using Search = ana::ui::SettingsSearch;
+            if (result.scrollTop) { panelRef.setScrollPosition(0); return; }
+            if (result.target == nullptr) return;
+            if (result.page == Search::Page::slots && panelRef.onOpenSlots) panelRef.onOpenSlots();
+            if (result.page == Search::Page::snapshots && panelRef.onOpenSnapshots) panelRef.onOpenSnapshots();
+            if (result.target != nullptr) content.revealSearchResult(*result.target);
+        };
+        applyDockMode();
         restoreAlwaysOnTop();
         initialiseDesktopPeer();
+       #if JUCE_MAC
+        searchShortcut = installAuxiliaryReturnShortcut(*this, [this] { return tryFocusSearch(); });
+       #endif
     }
 
     void restoreAlwaysOnTop()
     {
-        const auto& state = panelRef.getProcessor().getParameters().state;
-        const bool pinned = bool(state.getProperty(settingsAlwaysOnTopKey, false));
-        content.keepOnTop.setToggleState(pinned, juce::dontSendNotification);
+        const bool pinned = panelRef.isAlwaysOnTopRequested();
         if (pinned != isAlwaysOnTop())
             setAuxiliaryAlwaysOnTop(pinned);
     }
 
-    void applyDockMode(bool initial = false)
+    void applyDockMode()
     {
-        panelRef.dismissParameterEditors(); content.dismissChoicePrompt(); content.dismissResetPrompt();
-        auto& state=panelRef.getProcessor().getParameters().state;
+        panelRef.dismissParameterEditors();
+        content.dismissChoicePrompt();
+        content.dismissResetPrompt();
         setBackgroundDragSnappingEnabled(content.dock.dockOnly());
-        if(content.dock.dockOnly())
-        {
-            if(!initial && getWidth()>104 && getHeight()>104) state.setProperty("ana.settings.dock.expandedHeight",getHeight(),nullptr);
-            const auto size=content.dock.collapsedSize();
-            const int width=size.x,height=size.y;
-            setResizeLimits(width,height,width,height); setSize(width,height);
-        }
-        else
-        {
-            const int height=juce::jlimit(settingsWindowWidth,maximumSettingsWindowHeight,int(state.getProperty("ana.settings.dock.expandedHeight",settingsWindowWidth)));
-            setResizeLimits(settingsWindowWidth,settingsWindowWidth,settingsWindowWidth,maximumSettingsWindowHeight); setSize(settingsWindowWidth,height);
-        }
+        if (content.dock.dockOnly()) content.dismissPage();
+        fitToContent();
         content.resized();
     }
 
     ~SettingsWindow() override
     {
+       #if JUCE_MAC
+        removeAuxiliaryReturnShortcut(searchShortcut);
+       #endif
         disableBackgroundDragging();
         panelRef.onTextEditingChanged = nullptr;
+        panelRef.onAlwaysOnTopChanged = nullptr;
+        panelRef.onOpenSlots = nullptr;
+        panelRef.onOpenSnapshots = nullptr;
+        panelRef.appendPageSearchResults = nullptr;
+        panelRef.onSearchResult = nullptr;
         clearContentComponent();
     }
 
@@ -1083,7 +1461,6 @@ public:
         {
             put("ana.settings.expanded.x", bounds.getX());
             put("ana.settings.expanded.y", bounds.getY());
-            put("ana.settings.dock.expandedHeight", bounds.getHeight());
         }
     }
 
@@ -1119,7 +1496,14 @@ public:
         panelRef.dismissParameterEditors();
         content.dismissChoicePrompt();
         content.dismissResetPrompt();
+        content.dismissPage();
         hideAuxiliaryWindow();
+    }
+
+    bool keyPressed(const juce::KeyPress& key) override
+    {
+        if (key == juce::KeyPress::returnKey && tryFocusSearch()) return true;
+        return HostShortcutDocumentWindow::keyPressed(key);
     }
 
     void closeButtonPressed() override
@@ -1131,6 +1515,42 @@ public:
     }
 
 private:
+    bool tryFocusSearch()
+    {
+        if (juce::Component::getCurrentlyModalComponent() != nullptr
+            || dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr)
+            return false;
+        return panelRef.focusSearch();
+    }
+
+    int expandedWidth() const
+    {
+        using namespace ana::ui::square;
+        return gridWidth(settingsColumns(panelRef.getProcessor().getParameters().state)) + 2 * spacing;
+    }
+
+    void fitToContent()
+    {
+        auto size = content.dock.collapsedSize();
+        if (!content.dock.dockOnly())
+        {
+            const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect(getScreenBounds());
+            const auto limit = display != nullptr ? juce::jmin(static_cast<int>(display->userBounds.getHeight()), maximumSettingsWindowHeight)
+                                                  : maximumSettingsWindowHeight;
+            size = {expandedWidth(), juce::jmin(content.naturalHeight(), limit)};
+        }
+        if (getWidth() == size.x && getHeight() == size.y) return;
+        setResizeLimits(size.x, size.y, size.x, size.y);
+        setSize(size.x, size.y);
+    }
+
+    void expandForPage()
+    {
+        if (!content.dock.dockOnly()) return;
+        panelRef.getProcessor().getParameters().state.setProperty("ana.dock.only", false, nullptr);
+        applyDockMode();
+    }
+
     // REAPER restores screenset windows using native positioning, while JUCE
     // maintains its own peer / mouse hit-test geometry. After a project or a
     // screenset restore the dock can be drawn at the right coordinates but the
@@ -1148,12 +1568,11 @@ private:
        #if JUCE_MAC
         enableAuxiliaryMouseMoveEvents(*this);
        #endif
-        if (resizeContent != nullptr)
-            resizeContent->resized();
         content.resized();
         content.dock.resized();
         content.dock.repaint();
-        juce::Desktop::getInstance().getMainMouseSource().forceMouseCursorUpdate();
+        if (ana::ui::hiddenValueDrags == 0)
+            juce::Desktop::getInstance().getMainMouseSource().forceMouseCursorUpdate();
     }
 
     void scheduleDockMouseRegionSync()
@@ -1171,8 +1590,10 @@ private:
 
     SettingsPanel& panelRef;
     SettingsWindowContent content;
-    std::unique_ptr<ana::ui::EdgeResizeContent> resizeContent;
     std::function<void()> closeCallback;
+   #if JUCE_MAC
+    void* searchShortcut = nullptr;
+   #endif
     bool initialPositionRestored = false;
     unsigned int dockMouseSyncGeneration = 0;
 };
@@ -1217,6 +1638,7 @@ PluginEditor::PluginEditor(PluginProcessor& processorRef)
     aboutButton.setSquareRailVisible(true);
     aboutButton.setTooltip("ABOUT");
     updateButton.setTooltip("SETTINGS / UPDATE STATUS");
+    updateButton.getProperties().set("controlHelp", "UD. Opens or closes settings and shows offline update progress. Drag to move the window.");
     updateButton.setSlotIndicatorVisible(false);
     updateButton.setTextHorizontalInset(2);
     updateButton.setComponentID("update-settings");
@@ -1232,10 +1654,7 @@ PluginEditor::PluginEditor(PluginProcessor& processorRef)
             else showAboutPopup();
         }
     };
-    for (auto* component : std::array<juce::Component*, 5> {
-             &takeButton, &keepSecondTakeButton, &refreshButton,
-             &locationButton, &updateButton })
-        addChildComponent(*component);
+    addChildComponent(updateButton);
     updateButton.setVisible(true);
     refreshButton.onClick = [this]
     {
@@ -1247,7 +1666,6 @@ PluginEditor::PluginEditor(PluginProcessor& processorRef)
     locationButton.onClick = [this]
     {
         if (!audioProcessor.isOfflineMode()) return;
-        dismissChoicePrompt();
         auto* parameter=audioProcessor.getParameters().getParameter(PluginProcessor::offlineMonitorParameterId);
         parameter->beginChangeGesture();
         audioProcessor.setOfflineMonitorLocation(! audioProcessor.isOfflineMonitorLocation());
@@ -1270,13 +1688,7 @@ PluginEditor::PluginEditor(PluginProcessor& processorRef)
     settingsComponent.attachMainControl(refreshButton, 2);
     settingsComponent.attachMainControl(aboutButton, 3, false);
     snapshotsContent = std::make_unique<SnapshotsWindowContent>(specDisplay);
-    // The Settings panel owns placement, the editor owns the component lifetime.
-    settingsComponent.attachSnapshotsContent(*snapshotsContent,
-        snapshotsContent->preferredEmbeddedHeight(), snapshotsContent->dockableControls());
-    snapshotsContent->onPreferredHeightChanged = [this](int height)
-    {
-        settingsComponent.setSnapshotsPreferredHeight(height);
-    };
+    settingsComponent.setSnapshotDockControls(snapshotsContent->dockableControls());
     snapshotsContent->onTextEditingChanged = [this](bool editing)
     {
         if (settingsComponent.onTextEditingChanged)
@@ -1286,7 +1698,7 @@ PluginEditor::PluginEditor(PluginProcessor& processorRef)
     animationSettingsPanel->setName("unit.animation");
     animationSettingsPanel->onTextEditingChanged=[this](bool editing) { if (settingsComponent.onTextEditingChanged) settingsComponent.onTextEditingChanged(editing); };
     settingsComponent.attachAnimationContent(*animationSettingsPanel);
-    takeButton.onClick = [this] { showOfflineTakePrompt(); };
+    settingsComponent.onTakeChanged = [this] { scopDisplay.refreshWaveform(); };
     keepSecondTakeButton.onClick = [this]
     {
         if (!audioProcessor.isOfflineMode()) return;
@@ -1458,9 +1870,8 @@ PluginEditor::~PluginEditor()
 #endif
     dismissAboutPopup();
     snapshotsContent->onTextEditingChanged = nullptr;
-    snapshotsContent->onPreferredHeightChanged = nullptr;
     settingsWindow.reset();
-    settingsComponent.detachSnapshotsContent();
+    settingsComponent.setSnapshotDockControls({});
     snapshotsContent.reset();
     animationSettingsPanel->onTextEditingChanged=nullptr;
     settingsComponent.detachAnimationContent();
@@ -1613,7 +2024,7 @@ void PluginEditor::showAnalyzerSettings(const bool shouldShowSettings)
     if (shouldShowSettings && settingsWindow == nullptr)
     {
         settingsWindow = std::make_unique<SettingsWindow>(
-            settingsComponent, [this] { showAnalyzerSettings(false); });
+            settingsComponent, *snapshotsContent, [this] { showAnalyzerSettings(false); });
     }
 
     showAnalyzerPage(activePage, shouldShowSettings);
@@ -1622,9 +2033,6 @@ void PluginEditor::showAnalyzerSettings(const bool shouldShowSettings)
 void PluginEditor::showAnalyzerPage(const ana::AnalyzerPage page,
                                                const bool shouldShowSettings)
 {
-    if (! shouldShowSettings || page != activePage)
-        dismissChoicePrompt();
-
     const auto previousPage = activePage;
     activePage = page;
     audioProcessor.setAnalyzerPageState(page);
@@ -1689,39 +2097,8 @@ juce::String PluginEditor::getActiveSettingsViewMode() const
     return {};
 }
 
-void PluginEditor::showChoicePrompt(
-    const juce::Rectangle<int> anchorBounds,
-    juce::StringArray choices,
-    const int selectedIndex,
-    std::function<void(int)> onSelect,
-    std::vector<bool> enabledChoices)
-{
-    if (choices.isEmpty())
-        return;
-
-    dismissChoicePrompt();
-    choicePrompt = std::make_unique<ChoicePopup>(
-        anchorBounds,
-        std::move(choices),
-        std::move(enabledChoices),
-        selectedIndex,
-        std::move(onSelect),
-        [this] { dismissChoicePrompt(); });
-    addAndMakeVisible(*choicePrompt);
-    choicePrompt->setBounds(getLocalBounds());
-    choicePrompt->toFront(true);
-}
-
-
-
-void PluginEditor::dismissChoicePrompt()
-{
-    choicePrompt.reset();
-}
-
 void PluginEditor::showAboutPopup()
 {
-    dismissChoicePrompt();
     dismissAboutPopup();
     aboutPopup = std::make_unique<AboutPopup>(
         [safeEditor = juce::Component::SafePointer<PluginEditor>(this)]
@@ -1765,7 +2142,6 @@ void PluginEditor::showAnimation(const bool active)
         if (active)
         {
             dismissAboutPopup();
-            dismissChoicePrompt();
             animationOverlay->toFront(false);
             updateButton.toFront(false);
         }
@@ -1855,6 +2231,7 @@ void PluginEditor::syncDisplayedEditorSize()
 
 void PluginEditor::timerCallback()
 {
+    controlHelp.update(*this);
     if (auto* view = getARAEditorView<ana::offline::EditorView>())
         view->synchroniseClipState();
     if (dockScreensetInitializationComplete)
@@ -1865,7 +2242,7 @@ void PluginEditor::timerCallback()
         restoreProcessorState();
         const bool settingsVisible = bool(audioProcessor.getParameters().state.getProperty(settingsVisibilityKey, false));
         if (settingsVisible && settingsWindow != nullptr)
-            settingsWindow->applyDockMode(true);
+            settingsWindow->applyDockMode();
         if (settingsVisible != showingAnalyzerSettings)
             showAnalyzerSettings(settingsVisible);
         if (settingsWindow != nullptr)
@@ -1912,7 +2289,6 @@ void PluginEditor::timerCallback()
             audioProcessor.cancelOfflineAnalysis();
         displayedOffline = offline;
         displayedModeAvailable = modeAvailable;
-        dismissChoicePrompt();
         specDisplay.refreshMode();
         corrDisplay.refreshMode();
         scopDisplay.refreshMode();
@@ -1945,7 +2321,6 @@ void PluginEditor::timerCallback()
         cleanViewActive = clean;
         if (clean)
         {
-            dismissChoicePrompt();
             dismissAboutPopup();
         }
         resized();
@@ -1995,81 +2370,21 @@ void PluginEditor::timerCallback()
     }
 }
 
-void PluginEditor::showOfflineTakePrompt()
-{
-    refreshOfflineSelectionButtons();
-    if (audioProcessor.isOfflineMonitorLocation())
-        return;
-    juce::StringArray names;
-    std::vector<int> choiceNumbers;
-    const auto selectedSourceId = audioProcessor.getSelectedOfflineSourceId();
-    const auto selectedTakeNumber = audioProcessor.getSelectedOfflineTakeNumber();
-    auto selectedIndex = -1;
-
-    for (const auto& choice : offlineSourceChoices)
-    {
-        if (selectedSourceId.isNotEmpty() && choice.sourceId != selectedSourceId)
-            continue;
-        if (choice.takeNumber < 1 || choice.takeNumber > 2)
-            continue;
-        if (std::find(choiceNumbers.begin(), choiceNumbers.end(), choice.takeNumber) != choiceNumbers.end())
-            continue;
-
-        choiceNumbers.push_back(choice.takeNumber);
-        names.add(juce::String(choice.takeNumber));
-
-        if (choice.takeNumber == selectedTakeNumber)
-            selectedIndex = names.size() - 1;
-    }
-
-    if (names.isEmpty())
-        return;
-
-    showChoicePrompt(getLocalArea(&takeButton, takeButton.getLocalBounds()),
-                     std::move(names), selectedIndex,
-                     [this, takeNumbers = std::move(choiceNumbers)] (const int index)
-                     {
-                         if (! juce::isPositiveAndBelow(index, static_cast<int>(takeNumbers.size())))
-                             return;
-
-                         audioProcessor.setSelectedOfflineTakeNumber(
-                             takeNumbers[static_cast<size_t>(index)]);
-                         refreshOfflineSelectionButtons();
-                         scopDisplay.refreshWaveform();
-                     });
-}
-
 void PluginEditor::refreshOfflineSelectionButtons()
 {
-    auto latestChoices = audioProcessor.getSourceChoices();
-    audioProcessor.refreshOfflineSelection(latestChoices);
-    offlineSourceChoices = std::move(latestChoices);
+    const auto choices = audioProcessor.getSourceChoices();
+    audioProcessor.refreshOfflineSelection(choices);
     const auto sourceId = audioProcessor.getSelectedOfflineSourceId();
-    const auto selectedTakeNumber = audioProcessor.getSelectedOfflineTakeNumber();
-    std::vector<int> availableTakeNumbers;
-    if (! offlineSourceChoices.empty())
+    const auto takeEnabled = audioProcessor.isOfflineMode() && audioProcessor.isOfflineSourceAvailable()
+        && !audioProcessor.isOfflineMonitorLocation();
+    const auto hasTake = [&choices, &sourceId, takeEnabled](int number)
     {
-        for (const auto& choice : offlineSourceChoices)
+        return takeEnabled && std::any_of(choices.begin(), choices.end(), [&sourceId, number](const auto& choice)
         {
-            if (sourceId.isNotEmpty() && choice.sourceId != sourceId)
-                continue;
-            if (choice.takeNumber < 1 || choice.takeNumber > 2)
-                continue;
-
-            if (std::find(availableTakeNumbers.begin(), availableTakeNumbers.end(),
-                          choice.takeNumber) == availableTakeNumbers.end())
-                availableTakeNumbers.push_back(choice.takeNumber);
-        }
-
-        std::sort(availableTakeNumbers.begin(), availableTakeNumbers.end());
-    }
-
-    const auto monitorLocation = audioProcessor.isOfflineMonitorLocation();
-    takeButton.setButtonText("TAKE");
-    const auto offlineAvailable = audioProcessor.isOfflineSourceAvailable();
-    takeButton.setEnabled(offlineAvailable && ! monitorLocation && ! availableTakeNumbers.empty());
-    takeButton.setToggleState(false, juce::dontSendNotification);
-    takeButton.setTooltip("TRACK TAKE: " + juce::String(selectedTakeNumber));
+            return choice.takeNumber == number && (sourceId.isEmpty() || choice.sourceId == sourceId);
+        });
+    };
+    settingsComponent.setTakeChoices(hasTake(1), hasTake(2), audioProcessor.getSelectedOfflineTakeNumber());
     refreshOfflineActionControls();
 }
 
@@ -2162,7 +2477,7 @@ void PluginEditor::refreshOfflineActionControls()
     locationButton.setInteractionEnabled(audioProcessor.isOfflineMode() && audioProcessor.isOfflineLocationAvailable());
     locationButton.setTooltip(monitorLocation ? "LOCATION: MONITOR (SWITCH TO TRACK)" : "LOCATION: TRACK (SWITCH TO MONITOR)");
     keepSecondTakeButton.setToggleState(audioProcessor.isOfflineKeepSecondTake(), juce::dontSendNotification);
-    keepSecondTakeButton.setInteractionEnabled(audioProcessor.isOfflineMode() && audioProcessor.isOfflineSourceAvailable() && monitorLocation);
+    keepSecondTakeButton.setInteractionEnabled(audioProcessor.isOfflineMode() && audioProcessor.isOfflineSourceAvailable());
     refreshButton.setInteractionEnabled(audioProcessor.isOfflineMode());
     refreshButton.setToggleState(false, juce::dontSendNotification);
 }
