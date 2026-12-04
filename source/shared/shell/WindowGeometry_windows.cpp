@@ -94,7 +94,8 @@ void setPosition(juce::Component& component, juce::Point<int> position)
 {
     if (auto* window = getWindow(component))
     {
-        const auto physical = juce::Desktop::getInstance().getDisplays().logicalToPhysical(position);
+        const auto physical = juce::Desktop::getInstance().getDisplays()
+                                  .logicalToPhysical(position.toFloat()).roundToInt();
         SetWindowPos(window, nullptr, physical.x, physical.y, 0, 0,
                      SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
     }
