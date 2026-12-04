@@ -473,18 +473,19 @@ void LvlsView::layoutPeakModeButtons()
     const auto scaleSideWidth = lvlsScaleLabelWidth() + ana::ui::gap.pixels();
     const auto scalesVisible = partBounds.getWidth()
         >= minimumLvlsColumnWidth * 2 + ana::ui::gap.pixels() + scaleSideWidth * 2;
-    auto headerBounds = partBounds;
-    if (scalesVisible)
-        headerBounds.reduce(scaleSideWidth, 0);
-    headerBounds = headerBounds.removeFromTop(ana::ui::controlHeight);
-    const int leftReserve=ana::ui::analyzer_detail::topLeftOverlayWidth(*this);
-    if(headerBounds.getX()<leftReserve) headerBounds.removeFromLeft(leftReserve-headerBounds.getX());
-    const auto availableButtonWidth = std::max(0,
-        headerBounds.getWidth() - ana::ui::gap.pixels() * 2);
-    const auto preferredWidth = peakModeButton.getPreferredWidth()
-        + rmsModeButton.getPreferredWidth() + peakChannelModeButton.getPreferredWidth();
     const auto peakPreferredWidth = peakModeButton.getPreferredWidth();
     const auto rmsPreferredWidth = rmsModeButton.getPreferredWidth();
+    const auto preferredWidth = peakPreferredWidth + rmsPreferredWidth
+        + peakChannelModeButton.getPreferredWidth();
+    const auto buttonGaps = 2 * ana::ui::gap.pixels();
+    auto headerBounds = reserveHeaderButtons(*this, partBounds.withHeight(ana::ui::controlHeight));
+    if (scalesVisible)
+    {
+        const auto aligned = headerBounds.getIntersection(partBounds.reduced(scaleSideWidth, 0));
+        if (aligned.getWidth() >= preferredWidth + buttonGaps)
+            headerBounds = aligned;
+    }
+    const auto availableButtonWidth = std::max(0, headerBounds.getWidth() - buttonGaps);
     const auto extraPerButton = std::max(0, availableButtonWidth - preferredWidth) / 3;
     const auto peakWidth = availableButtonWidth < preferredWidth
         ? (availableButtonWidth * peakPreferredWidth + preferredWidth / 2) / preferredWidth
@@ -514,14 +515,24 @@ std::array<bool, 3> LvlsView::getVisibleParts() const noexcept
     };
 }
 
-std::array<int, 3> LvlsView::getMinimumPartWidths() const noexcept
+std::array<int, 3> LvlsView::getMinimumPartWidths(int leftOverlayWidth) noexcept
 {
+    using ana::ui::textControlWidth;
+    const auto gap = ana::ui::gap.pixels();
     const auto lvlsColumnWidth = std::max(ana::lvls::meterWidth + 2, lvlsReadoutWidth());
+    const auto peakHeaderWidth = leftOverlayWidth + textControlWidth(peakCaption)
+        + textControlWidth(rmsCaption) + textControlWidth(msCaption) + 2 * gap;
     return {
-        lvlsColumnWidth * 2 + ana::ui::gap.pixels(),
-        std::max(ana::lvls::meterWidth + 2, lvlsReadoutWidth()) * 3 + ana::ui::gap.pixels() * 2,
+        std::max(peakHeaderWidth, lvlsColumnWidth * 2 + gap),
+        lvlsColumnWidth * 3 + 2 * gap,
         metricsMinimumWidth()
     };
+}
+
+int LvlsView::minimumWidth(int leftOverlayWidth) noexcept
+{
+    const auto widths = getMinimumPartWidths(leftOverlayWidth);
+    return widths[0] + widths[1] + widths[2] + 2 * ana::ui::gap.pixels();
 }
 
 std::array<juce::Rectangle<int>, 3> LvlsView::getPartBounds() const noexcept
@@ -535,7 +546,8 @@ std::array<juce::Rectangle<int>, 3> LvlsView::getPartBounds() const noexcept
     auto remaining = getLocalBounds();
     const auto usableWidth = std::max(0, remaining.getWidth()
         - ana::ui::gap.pixels() * (visibleCount - 1));
-    const auto minimumWidths = getMinimumPartWidths();
+    const auto minimumWidths = getMinimumPartWidths(
+        ana::ui::analyzer_detail::topLeftOverlayWidth(*this));
     auto minimumTotal = 0;
     for (size_t index = 0; index < visible.size(); ++index)
         if (visible[index])

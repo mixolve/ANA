@@ -123,12 +123,6 @@ int SettingsPanel::getCorrSettingsMode() const noexcept
     return mode != nullptr ? juce::roundToInt(mode->load(std::memory_order_relaxed)) : 0;
 }
 
-int SettingsPanel::naturalHeight() const
-{
-    // Search results take space from the control viewport, not the window.
-    return static_cast<int>(settingsRows.size()) * step - spacing + ana::ui::controlHeight + 4 * spacing;
-}
-
 void SettingsPanel::resized()
 {
     if (getWidth() <= 0 || getHeight() <= 0 || settingsRows.back() == nullptr)

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Theme.h"
-#include "shared/lvls/Settings.h"
+#include "shared/lvls/View.h"
 
 namespace ana::ui
 {
@@ -34,16 +34,8 @@ inline int minimumMainEditorWidth() noexcept
     const auto realtimeHeaderWidth = 2 * gap.pixels() + navWidth
         + dragHandleSlotWidth + gap.pixels() + realtimeActionsWidth;
 
-    // LVLS OTHERS must have enough space for *two* columns at the minimum
-    // editor size, even after padding and the two inter-section gaps.
-    const auto meterColumn = juce::jmax(ana::lvls::meterWidth + 2,
-                                       textControlWidth(7));
-    const auto peakWidth = 2 * meterColumn + gap.pixels();
-    const auto loudnessWidth = 3 * meterColumn + 2 * gap.pixels();
-    const auto othersCellWidth = textControlWidth("PLRD") + gap.pixels() + textControlWidth(7);
-    const auto othersWidth = 2 * othersCellWidth + gap.pixels();
-    const auto lvlsWidth = 2 * gap.pixels() + peakWidth + loudnessWidth
-        + othersWidth + 2 * gap.pixels();
+    const auto lvlsWidth = 2 * gap.pixels()
+        + LvlsView::minimumWidth(controlHeight + gap.pixels());
 
     return juce::jmax(juce::jmax(offlineHeaderWidth, realtimeHeaderWidth), lvlsWidth);
 }

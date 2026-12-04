@@ -360,11 +360,6 @@ public:
 
     std::function<void()> onContentSizeChanged;
 
-    int naturalHeight() const
-    {
-        return panel.naturalHeight() + ControlDock::expandedHeight;
-    }
-
     void addPageSearchResults(juce::Component& snapshots, std::vector<ana::ui::SettingsSearch::Result>& results)
     {
         using Search = ana::ui::SettingsSearch;
@@ -1387,7 +1382,7 @@ public:
         addChildComponent(topResize);
         addChildComponent(bottomResize);
         content.getProperties().set("topGapDragOnly", true);
-        content.setSize(expandedWidth(), content.naturalHeight());
+        content.setSize(expandedWidth(), minimumEditorHeight);
         setContentNonOwned(&content, false);
         enableBackgroundDragging(content);
         content.onContentSizeChanged = [this] { fitToContent(); };
@@ -1631,7 +1626,7 @@ private:
         const auto minimum = juce::jmin(minimumEditorHeight, maximumHeight);
         const auto width = expandedWidth();
         const auto& state = panelRef.getProcessor().getParameters().state;
-        const auto preferredHeight = static_cast<int>(state.getProperty(settingsHeightKey, content.naturalHeight()));
+        const auto preferredHeight = static_cast<int>(state.getProperty(settingsHeightKey, minimum));
         const auto height = juce::jlimit(minimum, maximumHeight, preferredHeight);
         heightConstrainer.setSizeLimits(width, minimum, width, maximumHeight);
         if (getWidth() != width || getHeight() != height)

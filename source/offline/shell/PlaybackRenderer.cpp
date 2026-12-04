@@ -27,20 +27,30 @@ public:
                       const bool shouldBuffer,
                       juce::TimeSliceThread& readerThread,
                       const int readAheadSize,
-                      const int realtimeReadTimeoutMs)
+                      const int realtimeReadTimeoutMs,
+                      const juce::int64 firstSourceSample)
+        : readTimeoutMs(realtimeReadTimeoutMs)
     {
         directReader = std::make_unique<juce::ARAAudioSourceReader>(source);
 
         if (shouldBuffer)
         {
-            auto bufferingReader = std::make_unique<juce::BufferingAudioReader>(
+            bufferedReader = std::make_unique<juce::BufferingAudioReader>(
                 new juce::ARAAudioSourceReader(source), readerThread, readAheadSize);
-            // Zero timeout causes intermittent cache misses in ARA playback.
-            // A very short bounded wait allows the read-ahead thread to catch up
-            // without a long blocking read in the host audio callback.
-            bufferingReader->setReadTimeout(realtimeReadTimeoutMs);
-            bufferedReader = std::move(bufferingReader);
+            juce::AudioBuffer<float> scratch(1, 1);
+            prime(scratch, firstSourceSample);
         }
+    }
+
+    void prime(juce::AudioBuffer<float>& scratch, const juce::int64 firstSourceSample)
+    {
+        if (bufferedReader == nullptr)
+            return;
+
+        // Move the read-ahead position without waiting for source I/O.
+        bufferedReader->setReadTimeout(0);
+        bufferedReader->read(&scratch, 0, 1, firstSourceSample, true, true);
+        bufferedReader->setReadTimeout(readTimeoutMs);
     }
 
     bool read(juce::AudioBuffer<float>* const destination,
@@ -58,7 +68,7 @@ public:
                 return true;
             // The direct ARA reader may block on disk or on host locks. Never
             // invoke it from realtime playback following a read-ahead miss.
-            // Report failure so the ARA wrapper can request host fallback.
+            // Report failure so the renderer can leave the host buffer intact.
             if (realtime)
                 return false;
         }
@@ -69,7 +79,8 @@ public:
 
 private:
     std::unique_ptr<juce::AudioFormatReader> directReader;
-    std::unique_ptr<juce::AudioFormatReader> bufferedReader;
+    std::unique_ptr<juce::BufferingAudioReader> bufferedReader;
+    const int readTimeoutMs;
 };
 
 PlaybackRenderer::PlaybackRenderer(ARA::PlugIn::DocumentController* documentController,
@@ -124,7 +135,7 @@ void PlaybackRenderer::rebuildReaders()
     readers.clear();
     sourceBufferSize = preparedBlockSize + BandlimitedResampler::kernelRadius * 2 + 4;
 
-    const auto addReader = [this] (juce::ARAAudioSource* audioSource)
+    const auto addReader = [this] (juce::ARAAudioSource* audioSource, const double sourceStartSeconds)
     {
         if (audioSource == nullptr || readers.find(audioSource) != readers.end())
             return;
@@ -137,18 +148,16 @@ void PlaybackRenderer::rebuildReaders()
         // Sub-millisecond callbacks must not be forced to wait even 1 ms.
         const auto realtimeReadTimeoutMs = std::clamp(
             static_cast<int>(std::floor(callbackMs * 0.25)), 0, 3);
+        const auto firstSourceSample = std::max<juce::int64>(0, std::llround(
+            sourceStartSeconds * audioSource->getSampleRate()) - BandlimitedResampler::kernelRadius);
         readers.emplace(audioSource,
                         std::make_unique<AudioSourceReader>(audioSource,
                                                            useBufferedReaders,
                                                            *sharedReaderThread,
                                                            readAheadSize,
-                                                           realtimeReadTimeoutMs));
+                                                           realtimeReadTimeoutMs,
+                                                           firstSourceSample));
     };
-
-    if (offlineDocumentController != nullptr)
-        if (auto* document = offlineDocumentController->getDocument())
-            for (auto* audioSource : document->getAudioSources<juce::ARAAudioSource>())
-                addReader(audioSource);
 
     for (auto* playbackRegion : getPlaybackRegions())
     {
@@ -160,7 +169,7 @@ void PlaybackRenderer::rebuildReaders()
         if (audioSource == nullptr)
             continue;
 
-        addReader(audioSource);
+        addReader(audioSource, playbackRegion->getStartInAudioModificationTime());
 
         const auto playbackDuration = playbackRegion->getDurationInPlaybackTime();
         const auto modificationDuration = playbackRegion->getDurationInAudioModificationTime();
@@ -175,6 +184,11 @@ void PlaybackRenderer::rebuildReaders()
                     + BandlimitedResampler::kernelRadius * 2 + 4);
         }
     }
+
+    if (offlineDocumentController != nullptr)
+        if (auto* document = offlineDocumentController->getDocument())
+            for (auto* audioSource : document->getAudioSources<juce::ARAAudioSource>())
+                addReader(audioSource, 0.0);
 
     sourceBuffer = std::make_unique<juce::AudioBuffer<float>>(preparedChannelCount, sourceBufferSize);
 }
@@ -206,8 +220,6 @@ bool PlaybackRenderer::setHostSourceChoices(const std::vector<offline::SourceCho
     if (! resolved)
         activeTakes->clear();
 
-    hostTakeSelectionPresent.store(resolved && activeChoiceCount > 0,
-                                   std::memory_order_release);
     std::shared_ptr<const std::vector<RtTake>> publishedTakes = std::move(activeTakes);
     std::atomic_store_explicit(&rtTakes, std::move(publishedTakes), std::memory_order_release);
     return resolved;
@@ -232,7 +244,6 @@ bool PlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
         return false;
 
     const auto numSamples = buffer.getNumSamples();
-    const auto timeInSamples = positionInfo.getTimeInSamples().orFallback(0);
     auto success = true;
 
     jassert(numSamples <= preparedBlockSize);
@@ -247,9 +258,22 @@ bool PlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
 
     renderedBuffer->clear();
 
-    if (positionInfo.getIsPlaying())
+    const auto playing = positionInfo.getIsPlaying();
+    auto timeInSamples = positionInfo.getTimeInSamples();
+    if (!timeInSamples.hasValue())
     {
-        const auto blockRange = juce::Range<juce::int64>::withStartAndLength(timeInSamples, numSamples);
+        const auto timeInSeconds = positionInfo.getTimeInSeconds();
+        if (timeInSeconds.hasValue() && std::isfinite(*timeInSeconds))
+            timeInSamples = std::llround(*timeInSeconds * preparedSampleRate);
+    }
+    if (playing && !timeInSamples.hasValue())
+        return false;
+
+    if (timeInSamples.hasValue() && numSamples > 0)
+    {
+        // Parked transport callbacks tell us where the next read should begin.
+        const auto blockRange = juce::Range<juce::int64>::withStartAndLength(
+            *timeInSamples, playing ? numSamples : 1);
         const auto renderSource = [&] (juce::ARAAudioSource* audioSource,
                                        const juce::Range<juce::int64> renderRange,
                                        const double sourceStart,
@@ -259,6 +283,13 @@ bool PlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
             const auto reader = readers.find(audioSource);
             if (reader == readers.end())
                 return false;
+
+            if (!playing)
+            {
+                reader->second->prime(*mixBuffer, std::max<juce::int64>(0,
+                    static_cast<juce::int64>(std::floor(sourceStart)) - BandlimitedResampler::kernelRadius));
+                return true;
+            }
 
             const auto samplesToRead = static_cast<int>(renderRange.getLength());
             const auto startInBuffer = static_cast<int>(renderRange.getStart() - blockRange.getStart());
@@ -335,9 +366,7 @@ bool PlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
         };
 
         const auto activeTakes = std::atomic_load_explicit(&rtTakes, std::memory_order_acquire);
-        const auto hasHostTakeMap = activeTakes != nullptr && ! activeTakes->empty();
-        const auto hasHostTakeSelection = hostTakeSelectionPresent.load(std::memory_order_acquire);
-        if (hasHostTakeMap)
+        if (activeTakes != nullptr && !activeTakes->empty())
         {
             for (const auto& take : *activeTakes)
             {
@@ -368,7 +397,7 @@ bool PlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
             }
         }
 
-        if (! hasHostTakeMap && ! hasHostTakeSelection)
+        else
         {
             for (auto* playbackRegion : getPlaybackRegions())
             {
@@ -407,7 +436,7 @@ bool PlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
         }
     }
 
-    if (success)
+    if (success || !playing)
         for (int channel = 0; channel < preparedChannelCount; ++channel)
             buffer.copyFrom(channel, 0, *renderedBuffer, channel, 0, numSamples);
 

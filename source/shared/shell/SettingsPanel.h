@@ -37,7 +37,6 @@ public:
     std::function<void()> onOpenSnapshots;
     std::function<void()> onTakeChanged;
     void refreshExternalState();
-    int naturalHeight() const;
     void setTakeChoices(bool firstAvailable, bool secondAvailable, int selected);
     void setTrackInfo(int trackNumber, const juce::String& trackName);
     bool focusSearch() { return search.focusSearch(); }

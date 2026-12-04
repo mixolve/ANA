@@ -79,7 +79,6 @@ private:
     std::unique_ptr<juce::AudioBuffer<float>> renderedBuffer;
     std::unique_ptr<juce::AudioBuffer<float>> mixBuffer;
     std::unique_ptr<juce::AudioBuffer<float>> sourceBuffer;
-    std::atomic<bool> hostTakeSelectionPresent { false };
     mutable SourceChoiceCache sourceChoiceCache;
     mutable juce::String cachedTrackName;
     std::atomic<uint64_t> regionGeneration { 0 };

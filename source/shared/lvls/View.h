@@ -17,6 +17,7 @@ class LvlsView final : public juce::Component, private juce::Timer
 {
 public:
     explicit LvlsView(PluginProcessor& processorRef);
+    static int minimumWidth(int leftOverlayWidth) noexcept;
 
     void paint(juce::Graphics& graphics) override;
     void resized() override;
@@ -28,7 +29,7 @@ private:
     void setPersistentParameter(const char* parameterId, float value);
     void layoutPeakModeButtons();
     std::array<bool, 3> getVisibleParts() const noexcept;
-    std::array<int, 3> getMinimumPartWidths() const noexcept;
+    static std::array<int, 3> getMinimumPartWidths(int leftOverlayWidth) noexcept;
     std::array<juce::Rectangle<int>, 3> getPartBounds() const noexcept;
 
     PluginProcessor& processor;
@@ -61,9 +62,12 @@ private:
     juce::String halfWaveRmsDifferenceReadout { "---" };
     uint64_t displayedRevision = 0;
     bool displayedOffline = false;
-    ControlButton peakModeButton { "PEAK" };
-    ControlButton rmsModeButton { "RMS" };
-    ControlButton peakChannelModeButton { "MS" };
+    static constexpr auto peakCaption = "PEAK";
+    static constexpr auto rmsCaption = "RMS";
+    static constexpr auto msCaption = "MS";
+    ControlButton peakModeButton { peakCaption };
+    ControlButton rmsModeButton { rmsCaption };
+    ControlButton peakChannelModeButton { msCaption };
     bool showPeakLvls = true;
     bool showMidSideLvls = false;
 };
