@@ -25,6 +25,7 @@ OscPanel::OscPanel(PluginProcessor& owner) : processor(owner)
     enableControl.setName("osc.enable");
     enableControl.setSquareStyle([] { return juce::String("OSC"); });
     enableControl.setDiscreteChoiceCount(2);
+    enableControl.setBinaryToggle(true);
     enableControl.setSlotIndicatorVisible(false);
     enableControl.displayTextProvider=[this] { return enableSlider.getValue()>=0.5?juce::String("ON"):juce::String("OFF"); };
     enableControl.onChoiceClicked=[this](int) { enableSlider.setValue(1-enableSlider.getValue(),juce::sendNotificationSync); };

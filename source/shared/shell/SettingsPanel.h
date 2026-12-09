@@ -40,6 +40,10 @@ public:
     void setTakeChoices(bool firstAvailable, bool secondAvailable, int selected);
     void setTrackInfo(int trackNumber, const juce::String& trackName);
     bool focusSearch() { return search.focusSearch(); }
+    void setSearchClipboardActionTargets(juce::Component* copy, juce::Component* paste)
+    { search.setClipboardActionTargets(copy, paste); }
+    void performSearchClipboardAction(bool paste) { search.performClipboardAction(paste); }
+    std::function<void(bool, bool, bool)> onSearchClipboardActionsChanged;
     std::function<void(std::vector<ana::ui::SettingsSearch::Result>&)> appendPageSearchResults;
     std::function<void(ana::ui::SettingsSearch::Result)> onSearchResult;
     void attachMainControl(ControlButton& control, int index, bool allowDock = true);

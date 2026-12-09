@@ -9,68 +9,6 @@
 #include <cmath>
 #include <utility>
 
-void LongPressGesture::begin(const bool shouldArmLongPress)
-{
-    stopTimer();
-    active = true;
-    dragged = false;
-    armed = false;
-
-    if (shouldArmLongPress)
-        startTimer(delayMs);
-}
-
-void LongPressGesture::markDragged()
-{
-    if (! active)
-        return;
-
-    dragged = true;
-    armed = false;
-    stopTimer();
-}
-
-void LongPressGesture::cancelArming()
-{
-    armed = false;
-    stopTimer();
-}
-
-void LongPressGesture::cancel()
-{
-    stopTimer();
-    active = false;
-    dragged = false;
-    armed = false;
-}
-
-LongPressGesture::ReleaseResult LongPressGesture::release()
-{
-    if (! active)
-        return ReleaseResult::none;
-
-    stopTimer();
-    const auto result = dragged ? ReleaseResult::cancelled
-                                : armed ? ReleaseResult::longPress
-                                        : ReleaseResult::shortPress;
-    active = false;
-    dragged = false;
-    armed = false;
-    return result;
-}
-
-void LongPressGesture::timerCallback()
-{
-    stopTimer();
-
-    if (! active || dragged)
-        return;
-
-    armed = true;
-    if (onArmed)
-        onArmed();
-}
-
 ControlButton::ControlButton(juce::String text)
     : juce::Button(std::move(text))
 {
@@ -84,9 +22,17 @@ int ControlButton::getPreferredWidth() const noexcept
     return ana::ui::textControlWidth(getButtonText());
 }
 
+// A top rail is a visual indicator only. Excluding it from hit testing
+// prevents Button::mouseUp from toggling/triggering a push on the handle.
+bool ControlButton::hitTest(int x, int y)
+{
+    return juce::Button::hitTest(x, y)
+        && !(squareStyle && hasSquareRail()
+             && ana::ui::square::rail(getLocalBounds()).contains(x, y));
+}
+
 void ControlButton::mouseDown(const juce::MouseEvent& event)
 {
-    resetHold.cancel();
     if(squareStyle && onMark && event.mods.isCtrlDown() && !event.mods.isShiftDown()
        && !event.mods.isAltDown() && !event.mods.isCommandDown()
        && (event.mods.isLeftButtonDown() || event.mods.isRightButtonDown())) { marking=true; return; }
@@ -94,9 +40,6 @@ void ControlButton::mouseDown(const juce::MouseEvent& event)
     if (!interactionEnabled) return;
     if (isEnabled() && event.mods.isLeftButtonDown())
     {
-        if (squareStyle && onResetRequested && !event.mods.isPopupMenu()
-            && squareCaptionBounds().contains(event.getPosition()))
-            resetHold.arm();
         // Start one white flash on press, not a second one on release.
         // Hold the white fill for as long as the mouse button remains down.
         clickHeld = true;
@@ -109,21 +52,11 @@ void ControlButton::mouseDown(const juce::MouseEvent& event)
 
 void ControlButton::mouseDrag(const juce::MouseEvent& event)
 {
-    if (!resetHold.blocksDrag(event)) juce::Button::mouseDrag(event);
+    juce::Button::mouseDrag(event);
 }
 
 void ControlButton::mouseUp(const juce::MouseEvent& event)
 {
-    if (resetHold.release())
-    {
-        clickHeld = clickFlash = false;
-        stopTimer();
-        setState(juce::Button::buttonNormal);
-        repaint();
-        if (isEnabled() && interactionEnabled && squareCaptionBounds().contains(event.getPosition()))
-            if (const auto reset = onResetRequested) reset();
-        return;
-    }
     if(std::exchange(marking,false))
     { if(!event.mouseWasDraggedSinceMouseDown() && getLocalBounds().contains(event.getPosition()) && onMark) onMark(); repaint(); return; }
     if (!interactionEnabled) return;
@@ -158,24 +91,15 @@ void ControlButton::paintButton(juce::Graphics& graphics,
         const auto marked = isMarked && isMarked();
         if(marked) { graphics.setColour(ana::ui::white); graphics.drawRect(bounds,1); }
         const auto enabled = isEnabled() && interactionEnabled;
-        const auto resetReady = resetHold.ready();
-        const auto held = clickHeld && !resetReady;
+        const auto held = clickHeld;
         const auto hasRail = hasSquareRail();
         if (hasRail)
         {
             const auto position = (held ? !getToggleState() : getToggleState()) ? 1.0 : 0.0;
-            const auto marker = ana::ui::square::marker(bounds, position);
-            const auto markerHovered = markerHover.ready(marker, enabled && !held);
-            ana::ui::square::paintRail(graphics, bounds, position, enabled, held, markerHovered, marked);
+            ana::ui::square::paintRail(graphics, bounds, position, enabled, held, marked);
         }
         const auto textArea = squareCaptionBounds();
         const auto hovered = squareHover->ready(textArea, enabled);
-        if (resetReady)
-        {
-            ana::ui::square::paintTextButton(graphics, textArea, true, false, enabled);
-            ana::ui::square::drawCaption(graphics, "RESET?", textArea);
-            return;
-        }
         ana::ui::square::paintTextButton(graphics,textArea,hovered,
             bool(getProperties()["arrangementDragging"]) || (enabled && held), enabled);
         const auto invertShow = valueTextProvider != nullptr && !getClickingTogglesState()

@@ -27,7 +27,8 @@ SettingsPanel::SettingsRow::SettingsRow(const juce::String& name)
     scrollSlider.onValueChange = [this]
     { viewport.setViewPosition(juce::roundToInt(scrollSlider.getValue() * maxScroll()), 0); };
     scrollControl.setName(name + " scroll");
-    scrollControl.setSquareStyle([name] { return name + "\nSCROLL"; });
+    scrollControl.setSquareStyle([name] { return name; });
+    scrollControl.setScrollTilePresentation();
     scrollControl.setSlotIndicatorVisible(false);
     scrollControl.setSquareDragScale(-0.5);
     scrollControl.onResetRequested = [this] { scrollSlider.setValue(0.0, juce::sendNotificationSync); };
@@ -70,13 +71,16 @@ void SettingsPanel::SettingsRow::syncPosition()
     const auto maximum = maxScroll();
     const auto value = maximum > 0 ? juce::jlimit(0.0, 1.0, double(viewport.getViewPositionX()) / maximum) : 0.0;
     scrollSlider.setValue(value, juce::dontSendNotification);
-    scrollControl.setInteractionEnabled(maximum > 0);
+    // Keep the caption active; disable hover and gestures without overflow.
+    // The potentiometer handle itself remains in its inactive colour.
+    scrollControl.setScrollOverflowAvailable(maximum > 0);
     scrollControl.repaint();
 }
 
 void SettingsPanel::SettingsRow::mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel)
 {
-    if (!scrollControl.isInteractionEnabled() || scrollControl.isBeingEdited()
+    if (!scrollControl.isInteractionEnabled() || !scrollControl.isScrollOverflowAvailable()
+        || scrollControl.isBeingEdited()
         || !scrollControl.getBounds().contains(event.getEventRelativeTo(this).getPosition()))
         return;
     const auto delta = std::abs(wheel.deltaX) > std::abs(wheel.deltaY) ? wheel.deltaX : wheel.deltaY;
@@ -152,27 +156,33 @@ void SettingsPanel::resized()
         put(main, control, {x, 0, size, size});
         x += step;
     };
+    addMain(slotsControl);
+    addMain(snapshotsControl);
     addMain(modeControl);
     addMain(displayControl);
     addMain(takeControl);
     addMain(freezeControl);
     addMain(compensationControl);
     addMain(screensaverControl);
-    addMain(slotsControl);
-    addMain(snapshotsControl);
     for (size_t index = 0; index + 1 < mainActions.size(); ++index)
         if (auto* control = mainActions[index].getComponent())
             addMain(*control);
     addMain(windowWidthControl);
     addMain(dockSizeControl);
     addMain(alwaysOnTopControl);
-    if (auto* about = mainActions.back().getComponent())
-        addMain(*about);
-
-    constexpr int separatorWidth = 2;
-    main.setGroupSeparator({x - (spacing + separatorWidth) / 2, 0, separatorWidth, size});
     put(main, oscPanel, {x, 0, contentWidth, size});
-    finishRow(mainRow, x + contentWidth);
+    x += contentWidth + spacing;
+
+    // Reuse the existing group separator directly before ABOUT, which is
+    // always the last control in MAIN (after the OSC group).
+    main.setGroupSeparator({});
+    if (auto* about = mainActions.back().getComponent())
+    {
+        constexpr int separatorWidth = 2;
+        main.setGroupSeparator({x - (spacing + separatorWidth) / 2, 0, separatorWidth, size});
+        addMain(*about);
+    }
+    finishRow(mainRow, x - spacing);
 
     const auto layoutPanel = [&](size_t index, juce::Component* panel, int width)
     {

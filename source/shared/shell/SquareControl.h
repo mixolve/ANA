@@ -11,7 +11,7 @@ namespace ana::ui::square
 inline constexpr int size = 80;
 inline constexpr int spacing = 8;
 inline constexpr int columns = 6;
-inline constexpr int minimumSettingsColumns = 2;
+inline constexpr int minimumSettingsColumns = 3;
 inline constexpr int maximumSettingsColumns = 12;
 inline const juce::Identifier settingsColumnsKey { "ana.settings.columns" };
 inline int settingsColumns(const juce::ValueTree& state)
@@ -187,6 +187,16 @@ inline juce::Rectangle<int> marker(juce::Rectangle<int> bounds, double position)
     return { x, track.getY(), track.getHeight(), track.getHeight() };
 }
 
+// AVA: the moving marker doubles as a one-click reset button, except for
+// binary/two-position parameters (which have no reset handle).
+inline bool supportsHandleReset(const juce::Slider& slider, int choiceCount)
+{
+    if (choiceCount == 2 || slider.getMaximum() <= slider.getMinimum()) return false;
+    const auto range = slider.getNormalisableRange();
+    return !(choiceCount == 0 && range.interval > 0.0 && range.end > range.start
+        && range.end - range.start <= range.interval * (1.0 + 1.0e-6));
+}
+
 inline bool pointerOver(const juce::Component& component, juce::Rectangle<int> bounds)
 {
     return !component.isCurrentlyBlockedByAnotherModalComponent() && isMouseHovering(component, bounds);
@@ -272,54 +282,21 @@ private:
     bool shown = false;
 };
 
-class ResetHold final : private juce::Timer
+// Keep the reset marker's 1px outline fixed in all states. Only the
+// interior and glyph change on hover/press; the R is 2px smaller.
+inline void paintResetHandle(juce::Graphics& g, juce::Rectangle<int> bounds,
+                             bool hovered, bool pressed)
 {
-public:
-    explicit ResetHold(juce::Component& owner) : component(owner) {}
-
-    void arm()
-    {
-        confirmed = false;
-        startTimer(500);
-    }
-
-    void cancel()
-    {
-        stopTimer();
-        if (std::exchange(confirmed, false)) component.repaint();
-    }
-
-    bool blocksDrag(const juce::MouseEvent& event)
-    {
-        if (confirmed) return true;
-        if (!isTimerRunning()) return false;
-        if (event.getDistanceFromDragStart() < 4) return true;
-        cancel();
-        return false;
-    }
-
-    bool release()
-    {
-        const auto result = confirmed;
-        cancel();
-        return result;
-    }
-
-    bool ready() const { return confirmed; }
-
-private:
-    void timerCallback() override
-    {
-        stopTimer();
-        confirmed = component.isShowing() && component.isEnabled();
-        if (confirmed) component.repaint();
-    }
-    juce::Component& component;
-    bool confirmed = false;
-};
+    g.setColour(light);
+    g.fillRect(bounds);
+    g.setColour(pressed ? white : hovered ? panelBackground : light);
+    g.fillRect(bounds.reduced(1));
+    drawEmbeddedButtonText(g, "R", bounds.reduced(1),
+                           hovered && !pressed ? white : background);
+}
 
 inline void paintRail(juce::Graphics& g, juce::Rectangle<int> bounds, double position, bool enabled,
-                      bool interacting, bool hovered, bool marked)
+                      bool interacting, bool marked)
 {
     const auto track = rail(bounds);
     if (marked)
@@ -332,8 +309,9 @@ inline void paintRail(juce::Graphics& g, juce::Rectangle<int> bounds, double pos
         g.setColour(light);
         g.fillRect(track.toFloat().withY(track.toFloat().getCentreY() - 0.5f).withHeight(1.0f));
     }
-    g.setColour(enabled && interacting ? white : enabled && hovered ? panelBackground
-            : marked ? white : enabled ? light : disabled);
+    // AVA: the upper potentiometer marker is a position indicator, not a
+    // hoverable button. Its optional R reset is handled on mouse-up only.
+    g.setColour(enabled && interacting ? white : marked ? white : enabled ? light : disabled);
     g.fillRect(marker(bounds, position));
 }
 
@@ -342,11 +320,13 @@ class Drag final
 {
 public:
     ~Drag() { end(false); }
-    void begin(juce::Slider& slider, int count, double unitStep = 0.0, double scale = 1.0)
+    void begin(juce::Slider& slider, int count, double unitStep = 0.0, double scale = 1.0,
+               bool releaseToCommit = false)
     {
         end(false); target = &slider; choices = count;
         position = ValueRange::rangePosition(slider);
         dragUnitStep = unitStep; dragScale = scale; startValue = slider.getValue(); unitTravel = 0.0;
+        commitDiscreteOnRelease = releaseToCommit && count > 1;
         distance = 0.0; axis = 0; moved = false;
     }
     bool active() const { return target != nullptr; }
@@ -383,7 +363,8 @@ public:
         if (choices > 1)
         {
             const auto index=juce::roundToInt(position*(choices-1))%choices;
-            target->setValue(target->proportionOfLengthToValue(double(index)/(choices-1)),juce::sendNotificationSync);
+            if (!commitDiscreteOnRelease)
+                target->setValue(target->proportionOfLengthToValue(double(index)/(choices-1)),juce::sendNotificationSync);
         }
         else if (dragUnitStep > 0.0)
         {
@@ -404,6 +385,7 @@ public:
         }
         gesture.reset(); target = nullptr;
         cursor.end();
+        commitDiscreteOnRelease = false;
     }
 private:
     juce::Component::SafePointer<juce::Slider> target;
@@ -412,7 +394,7 @@ private:
     double dragUnitStep = 0.0, startValue = 0.0, unitTravel = 0.0;
     double dragScale = 1.0;
     int axis = 0, choices = 0;
-    bool moved = false;
+    bool moved = false, commitDiscreteOnRelease = false;
     ValueDragCursor cursor;
 };
 }

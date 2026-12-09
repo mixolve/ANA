@@ -5,6 +5,8 @@
 
 namespace ana::ui
 {
+inline const juce::Identifier controlHelpEnabledProperty { "ana.control.help.enabled" };
+
 class ControlHelp
 {
 public:
@@ -16,13 +18,13 @@ public:
     void update(juce::Component& owner, bool enabled = true)
     {
         const auto bounds = boundsFor(owner.getLocalBounds());
-        const auto modifiers = juce::ModifierKeys::getCurrentModifiersRealtime();
-        if (!enabled || !owner.isShowing() || !modifiers.isCtrlDown() || !modifiers.isShiftDown())
+        if (!enabled || !owner.isShowing())
         {
             show(owner, bounds, {});
             return;
         }
-        if (modifiers.isAnyMouseButtonDown() || hiddenValueDrags > 0) return;
+        if (juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()
+            || hiddenValueDrags > 0) return;
 
         const auto screen = juce::Desktop::getMousePosition();
         juce::Component* target = nullptr;
@@ -87,11 +89,12 @@ private:
 
         static constexpr Hint identities[] {
             { "unit.main.track-info", "TRACK. Shows the current track name and its number when the host provides one." },
-            { "dock-scroll", "DOCK SCROLL. Drag or use the wheel here to scroll the pinned controls." },
+            { "dock-scroll", "DOCK. Drag or use the wheel here to scroll the pinned controls." },
             { "dock-sort", "S. Enables drag sorting for the pinned controls in the expanded dock." },
             { "dock-vertical", "V. Changes the orientation of the collapsed dock." },
             { "dock-collapse", "C. Collapses or expands the settings dock." },
-            { "vertical-scroll-invert-show", "INVERT SHOW. Shows parameter values at rest and their names on hover." },
+            { "vertical-scroll-invert-show", "IS (INVERT SHOW). Shows parameter values at rest and their names on hover." },
+            { "vertical-scroll-help-toggle", "?. Enables or disables control explanations on hover." },
             { "osc-status", "OSC STATUS. Shows whether the input port is available." },
         };
         if (auto hint = lookup(component.getName(), identities); hint.isNotEmpty()) return hint;
@@ -144,7 +147,7 @@ private:
             { "CLEAR", "Clears the scope history." },
             { "XOVERS", "Sets the number of crossover splits in the scope." },
             { "VERTICAL SCROLL", "Scrolls the current page up or down. Drag or use the wheel over this tile." },
-            { "DOCK SCROLL", "Scrolls the pinned controls. Drag or use the wheel over this tile." },
+            { "DOCK", "Scrolls the pinned controls. Drag or use the wheel over this tile." },
         };
         juce::String title;
         const auto* numeric = dynamic_cast<NumericValueBox*>(&component);
@@ -159,7 +162,7 @@ private:
         if (title == "GAIN" && numeric != nullptr && parameter == nullptr)
             return "GAIN. Adjusts the selected snapshot's display level.";
         if (auto hint = lookup(title, labels); hint.isNotEmpty()) return title + ". " + hint;
-        if (title.endsWith(" SCROLL"))
+        if (numeric != nullptr && numeric->isScrollTile())
             return title + ". Drag or use the wheel here to scroll this row horizontally.";
         if (title.startsWith("CURSOR "))
             return title + ". Controls this part of the graph cursor and its readout.";
@@ -169,7 +172,7 @@ private:
             if (auto hint = tooltip->getTooltip(); hint.isNotEmpty()) return hint;
         if (title.isEmpty()) return {};
         if (numeric != nullptr)
-            return title + ". Adjusts the setting. Where available, hold on the caption to reset.";
+            return title + ". Adjusts the setting. Where available, click R on the indicator to reset.";
         return title + ". Click to activate this control.";
     }
 

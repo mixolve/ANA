@@ -78,12 +78,13 @@ void EllipsisLabel::paintOverChildren(juce::Graphics& g)
 
 void CopyPasteTextEditor::mouseDown(const juce::MouseEvent& event)
 {
-    if(event.mods.isCtrlDown() && !event.mods.isRightButtonDown()) return;
+    if(event.mods.isCtrlDown() && !event.mods.isPopupMenu()) return;
     if (!isPopupMenuEnabled() || !event.mods.isPopupMenu() || getParentComponent() == nullptr)
     {
         juce::TextEditor::mouseDown(event);
         return;
     }
+    if (onInlineClipboardRequested != nullptr && onInlineClipboardRequested()) return;
     auto* scope = getTopLevelComponent();
     contextMenu.reset();
     const auto selection = getHighlightedRegion();

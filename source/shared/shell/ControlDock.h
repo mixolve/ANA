@@ -1,5 +1,6 @@
 #pragma once
 #include "SettingsPanel.h"
+#include "ControlHelp.h"
 #include "Processor.h"
 #include <map>
 
@@ -30,7 +31,7 @@ public:
         addAndMakeVisible(viewport); viewport.setViewedComponent(&content,false);
         viewport.setScrollBarsShown(false,false); viewport.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);
         viewport.setWantsKeyboardFocus(false);
-        configureScrollTile(scrollSlider, scrollTile, "DOCK\nSCROLL");
+        configureScrollTile(scrollSlider, scrollTile, "DOCK");
         configureScrollTile(settingsScrollSlider, settingsScrollTile, "VERTICAL\nSCROLL");
         settingsScrollSlider.onValueChange = [this]
         {
@@ -46,12 +47,41 @@ public:
         scrollTile.setSquareFooterVisible(true);
         settingsScrollTile.setName("vertical scroll");
         settingsScrollTile.setSquareFooterVisible(true);
-        invertShow.setButtonText("INVERT SHOW");
+        invertShow.setButtonText("IS");
         invertShow.onClick = [this]
         {
             setInvertShow(invertShow.getToggleState());
         };
         addChildComponent(invertShow);
+        helpToggle.setButtonText("?");
+        helpToggle.onClick = [this] { setControlHelpEnabled(helpToggle.getToggleState()); };
+        addChildComponent(helpToggle);
+        // AVA-style temporary CP/PST actions replace INVERT SHOW while
+        // SEARCH's right-click clipboard menu is active.
+        clipboardCopy.setButtonText("CP");
+        clipboardPaste.setButtonText("PST");
+        clipboardCopy.setClickingTogglesState(false);
+        clipboardPaste.setClickingTogglesState(false);
+        clipboardCopy.onClick = [this]
+        {
+            juce::MessageManager::callAsync([safe = juce::Component::SafePointer<SettingsPanel>(&settings)]
+            { if (safe != nullptr) safe->performSearchClipboardAction(false); });
+        };
+        clipboardPaste.onClick = [this]
+        {
+            juce::MessageManager::callAsync([safe = juce::Component::SafePointer<SettingsPanel>(&settings)]
+            { if (safe != nullptr) safe->performSearchClipboardAction(true); });
+        };
+        addChildComponent(clipboardCopy);
+        addChildComponent(clipboardPaste);
+        settings.setSearchClipboardActionTargets(&clipboardCopy, &clipboardPaste);
+        settings.onSearchClipboardActionsChanged = [this](bool open, bool canCopy, bool canPaste)
+        {
+            clipboardActionsOpen = open;
+            clipboardCopy.setEnabled(canCopy);
+            clipboardPaste.setEnabled(canPaste);
+            resized();
+        };
         addAndMakeVisible(scrollTile);
         addChildComponent(settingsScrollTile);
         addAndMakeVisible(clip);
@@ -74,11 +104,28 @@ public:
     {
         stopTimer();
         settings.onScrollChanged = nullptr;
+        settings.onSearchClipboardActionsChanged = nullptr;
+        settings.setSearchClipboardActionTargets(nullptr, nullptr);
         viewport.onViewChanged = nullptr;
         viewport.setViewedComponent(nullptr,false);
     }
     std::function<void()> onModeChanged;
     std::function<void(bool)> onInvertShowChanged;
+    std::function<void(bool)> onControlHelpChanged;
+
+    bool isControlHelpEnabled() const
+    {
+        return bool(processor.getParameters().state.getProperty(ana::ui::controlHelpEnabledProperty, false));
+    }
+
+    void setControlHelpEnabled(bool enabled)
+    {
+        state().setProperty(ana::ui::controlHelpEnabledProperty, enabled, nullptr);
+        syncControlHelp();
+        if (onControlHelpChanged) onControlHelpChanged(enabled);
+    }
+
+    void refreshControlHelp() { syncControlHelp(); }
 
     bool isInvertShowEnabled() const
     {
@@ -121,13 +168,31 @@ public:
         const auto pinnedBounds = inner.withTrimmedLeft(step);
         const auto viewBounds = rotate(showSettingsScroll ? pinnedBounds.withTrimmedRight(step) : pinnedBounds);
         settingsScrollTile.setVisible(showSettingsScroll);
-        invertShow.setVisible(showSettingsScroll);
+        invertShow.setVisible(showSettingsScroll && !clipboardActionsOpen);
+        helpToggle.setVisible(showSettingsScroll && !clipboardActionsOpen);
+        clipboardCopy.setVisible(showSettingsScroll && clipboardActionsOpen);
+        clipboardPaste.setVisible(showSettingsScroll && clipboardActionsOpen);
         if (showSettingsScroll)
         {
             const auto settingsScrollBounds = inner.withLeft(inner.getRight() - side);
             settingsScrollTile.setBounds(settingsScrollBounds);
-            invertShow.setBounds(ana::ui::square::footerBounds(settingsScrollBounds));
-            invertShow.toFront(false);
+            const auto actionFooter = ana::ui::square::footerBounds(settingsScrollBounds);
+            const auto spacing = ana::ui::square::innerGap;
+            const auto half = (actionFooter.getWidth() - spacing) / 2;
+            invertShow.setBounds(actionFooter.withWidth(half));
+            helpToggle.setBounds(actionFooter.withLeft(actionFooter.getX() + half + spacing));
+            clipboardCopy.setBounds(actionFooter.withWidth(half));
+            clipboardPaste.setBounds(actionFooter.withLeft(actionFooter.getX() + half + spacing));
+            if (clipboardActionsOpen)
+            {
+                clipboardCopy.toFront(false);
+                clipboardPaste.toFront(false);
+            }
+            else
+            {
+                invertShow.toFront(false);
+                helpToggle.toFront(false);
+            }
         }
         scrollTile.setBounds(scrollBounds);
         viewport.setBounds(viewBounds);
@@ -174,7 +239,8 @@ public:
         const auto overSettingsScroll = settingsScrollTile.isVisible() && settingsScrollTile.getBounds().contains(point);
         auto& tile = overSettingsScroll ? settingsScrollTile : scrollTile;
         auto& slider = overSettingsScroll ? settingsScrollSlider : scrollSlider;
-        if (!tile.getBounds().contains(point) || !tile.isInteractionEnabled() || tile.isBeingEdited())
+        if (!tile.getBounds().contains(point) || !tile.isInteractionEnabled()
+            || !tile.isScrollOverflowAvailable() || tile.isBeingEdited())
             return;
         const auto delta = !overSettingsScroll && std::abs(wheel.deltaX) > std::abs(wheel.deltaY)
             ? wheel.deltaX : wheel.deltaY;
@@ -233,6 +299,9 @@ private:
     } clip;
     AnaDockToggle sort { "dock-sort" }, collapse { "dock-collapse" }, orientation { "dock-vertical" };
     AnaDockToggle invertShow { "vertical-scroll-invert-show" };
+    AnaDockToggle helpToggle { "vertical-scroll-help-toggle" };
+    AnaDockToggle clipboardCopy { "search-clipboard-CP" }, clipboardPaste { "search-clipboard-PST" };
+    bool clipboardActionsOpen = false;
     std::vector<Item> items; juce::String signature; int dragging=-1;
     int lastCount=-1;
     struct Overlay : juce::Component
@@ -307,6 +376,7 @@ private:
         slider.valueFromTextFunction = [](const juce::String& value)
         { return juce::jlimit(0.0, 1.0, value.getDoubleValue() / 99.0); };
         tile.setSquareStyle([label] { return label; });
+        tile.setScrollTilePresentation(!label.startsWithIgnoreCase("VERTICAL"));
         tile.setSlotIndicatorVisible(false);
         tile.setSquareDragScale(-0.5);
         tile.onResetRequested = [&slider] { slider.setValue(0.0, juce::sendNotificationSync); };
@@ -326,7 +396,10 @@ private:
     {
         const auto value = maximum > 0 ? juce::jlimit(0.0, 1.0, double(offset) / maximum) : 0.0;
         slider.setValue(value, juce::dontSendNotification);
-        tile.setInteractionEnabled(maximum > 0);
+        tile.setScrollOverflowAvailable(maximum > 0);
+        // Horizontal DOCK keeps the caption active with no overflow; vertical
+        // scrolls retain their previous fully disabled appearance.
+        tile.setInteractionEnabled(tile.keepsScrollCaptionActive() || maximum > 0);
         tile.repaint();
     }
     void layoutItems()
@@ -416,9 +489,14 @@ private:
             if (onInvertShowChanged) onInvertShowChanged(inverted);
         }
     }
+    void syncControlHelp()
+    {
+        helpToggle.setToggleState(isControlHelpEnabled(), juce::dontSendNotification);
+    }
     void refresh()
     {
         syncInvertShow();
+        syncControlHelp();
         const int count=processor.getCollapsedDockCount();
         if(count!=lastCount)
         {

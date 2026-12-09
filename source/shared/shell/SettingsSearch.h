@@ -24,7 +24,8 @@ public:
         input.setMultiLine(false);
         input.setReturnKeyStartsNewLine(false);
         input.setScrollbarsShown(false);
-        input.setFont(makeFont().withHeight(18.0f));
+        // Match AVA's search query, placeholder and control-text size.
+        input.setFont(makeFont());
         input.setJustification(juce::Justification::centred);
         input.setBorder(juce::BorderSize<int>(0));
         input.setComponentID("settings-search-input");
@@ -35,11 +36,16 @@ public:
         input.setColour(juce::TextEditor::textColourId, juce::Colours::transparentBlack);
         input.setColour(juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
         input.setColour(juce::TextEditor::focusedOutlineColourId, juce::Colours::transparentBlack);
-        input.setColour(juce::TextEditor::highlightColourId, juce::Colour(0xffdddddd));
+        // AVA paints a glyph-height selection band rather than JUCE's full line box.
+        input.setColour(juce::TextEditor::highlightColourId, juce::Colours::transparentBlack);
         input.setColour(juce::TextEditor::highlightedTextColourId, juce::Colours::transparentBlack);
         input.setColour(juce::CaretComponent::caretColourId, background);
         input.onTextChange = [this] { refreshMatches(); };
         addAndMakeVisible(input);
+        // Observe TextEditor's nested holder too: right-clicks do not always
+        // arrive at the outer editor component.
+        input.setPopupMenuEnabled(false);
+        input.addMouseListener(&popupMouseListener, true);
 
         list.setScrollBarsShown(false, false, true, false);
         list.setMouseClickGrabsKeyboardFocus(false);
@@ -50,6 +56,7 @@ public:
 
     ~SettingsSearch() override
     {
+        closeClipboardActions();
         if (listenerRoot != nullptr) listenerRoot->removeMouseListener(&outsideClick);
         list.setViewedComponent(nullptr, false);
     }
@@ -58,6 +65,29 @@ public:
     std::function<void(Result)> onChoose;
     std::function<void()> onLayoutChanged;
     std::function<void(bool)> onEditingChanged;
+    // Show AVA's temporary CP/PST actions in ANA's VERTICAL SCROLL footer.
+    std::function<void(bool, bool, bool)> onClipboardActionsChanged;
+
+    void setClipboardActionTargets(juce::Component* copy, juce::Component* paste)
+    {
+        clipboardCopyTarget = copy;
+        clipboardPasteTarget = paste;
+    }
+
+    void performClipboardAction(bool paste)
+    {
+        if (!clipboardActionsOpen) return;
+        if (input.isShowing()) input.grabKeyboardFocus();
+        // Returning focus may select all, so restore the original selection.
+        input.setHighlightedRegion(clipboardSelection);
+        if (paste)
+        {
+            if (!input.isReadOnly()) input.pasteFromClipboard();
+        }
+        else if (!clipboardSelection.isEmpty()) input.copyToClipboard();
+        closeClipboardActions();
+        if (input.isShowing()) input.grabKeyboardFocus();
+    }
 
     void setEmptyLabel(const juce::String& label)
     {
@@ -77,6 +107,7 @@ public:
 
     void finishEdit()
     {
+        closeClipboardActions();
         const auto wasEditing = std::exchange(editing, false);
         const auto hadResults = !results.empty();
         results.clear();
@@ -175,6 +206,49 @@ private:
         return result;
     }
 
+    static bool isSearchContextClick(const juce::ModifierKeys modifiers)
+    {
+        return modifiers.isPopupMenu() || modifiers.isRightButtonDown()
+            || (modifiers.isCtrlDown() && modifiers.isLeftButtonDown());
+    }
+
+    void requestClipboardActionsToggle()
+    {
+        // Coalesce notifications from the editor and its nested holder.
+        if (clipboardTogglePending) return;
+        clipboardTogglePending = true;
+        juce::MessageManager::callAsync([safe = juce::Component::SafePointer<SettingsSearch>(this)]
+        {
+            if (safe == nullptr) return;
+            safe->clipboardTogglePending = false;
+            if (!safe->input.isShowing()) return;
+            if (!safe->input.hasKeyboardFocus(true))
+            {
+                safe->beginEdit();
+                safe->input.grabKeyboardFocus();
+            }
+            safe->toggleClipboardActions();
+        });
+    }
+
+    void toggleClipboardActions()
+    {
+        if (clipboardActionsOpen) { closeClipboardActions(); return; }
+        if (!onClipboardActionsChanged || clipboardCopyTarget == nullptr
+            || clipboardPasteTarget == nullptr || clipboardCopyTarget->getParentComponent() == nullptr
+            || !clipboardCopyTarget->getParentComponent()->isShowing()) return;
+        clipboardSelection = input.getHighlightedRegion();
+        clipboardActionsOpen = true;
+        onClipboardActionsChanged(true, !clipboardSelection.isEmpty(), !input.isReadOnly());
+    }
+
+    void closeClipboardActions()
+    {
+        if (!clipboardActionsOpen) return;
+        clipboardActionsOpen = false;
+        if (onClipboardActionsChanged) onClipboardActionsChanged(false, false, false);
+    }
+
     void beginEdit()
     {
         if (editing) return;
@@ -204,7 +278,7 @@ private:
             { return a.path.compareIgnoreCase(b.path) < 0; });
             if (juce::String("UP").startsWith(query) || juce::String("TOP").startsWith(query)
                 || juce::String("UP").startsWith(alternate) || juce::String("TOP").startsWith(alternate))
-                results.insert(results.begin(), {"UP", "ACTION / SCROLL TO TOP", {}, Page::main, true});
+                results.insert(results.begin(), {"UP", "ACTION / TOP", {}, Page::main, true});
         }
         resized();
         list.setViewPosition(0, 0);
@@ -245,8 +319,13 @@ private:
     void outsideMouseDown(const juce::MouseEvent& event)
     {
         auto* hit = event.originalComponent;
+        if (hit == this || isParentOf(hit)) return;
+        // The two temporary buttons live in the dock, outside this component.
+        // Keep them alive through mouseUp so their actions can fire.
+        if (hit == clipboardCopyTarget.getComponent() || hit == clipboardPasteTarget.getComponent()) return;
+        if (clipboardActionsOpen) closeClipboardActions();
         if (!editing || !event.mods.isLeftButtonDown() || event.mods.isPopupMenu()
-            || hit == this || isParentOf(hit) || !isEmptyEditorBackground(hit)) return;
+            || !isEmptyEditorBackground(hit)) return;
 
         const auto session = editSession;
         juce::MessageManager::callAsync([safe = juce::Component::SafePointer<SettingsSearch>(this), session]
@@ -258,12 +337,24 @@ private:
     class Input final : public CopyPasteTextEditor
     {
     public:
-        explicit Input(SettingsSearch& parent) : owner(parent) {}
+        explicit Input(SettingsSearch& parent) : owner(parent)
+        { setMouseCursor(juce::MouseCursor::NormalCursor); }
+
         bool keyPressed(const juce::KeyPress& key) override
-        { return owner.handleKey(key) || CopyPasteTextEditor::keyPressed(key); }
+        {
+            owner.closeClipboardActions();
+            return owner.handleKey(key) || CopyPasteTextEditor::keyPressed(key);
+        }
         void mouseDown(const juce::MouseEvent& event) override
         {
-            const auto entering = !hasKeyboardFocus(false) && !event.mods.isPopupMenu();
+            if (isSearchContextClick(event.mods))
+            {
+                selectOnRelease = false;
+                owner.requestClipboardActionsToggle();
+                return;
+            }
+            owner.closeClipboardActions();
+            const auto entering = !hasKeyboardFocus(true);
             if (entering) owner.beginEdit();
             CopyPasteTextEditor::mouseDown(event);
             if (entering) grabKeyboardFocus();
@@ -271,50 +362,80 @@ private:
         }
         void mouseUp(const juce::MouseEvent& event) override
         {
+            if (isSearchContextClick(event.mods)) return;
             CopyPasteTextEditor::mouseUp(event);
-            if (std::exchange(selectOnRelease, false) && !event.mouseWasDraggedSinceMouseDown()) selectAll();
+            // Select once on entry, but keep drag selection/caret placement
+            // unchanged for subsequent clicks, as in AVA.
+            if (std::exchange(selectOnRelease, false) && !event.mouseWasDraggedSinceMouseDown())
+                selectAll();
         }
         void focusGained(FocusChangeType cause) override
         {
             CopyPasteTextEditor::focusGained(cause);
-            if (!owner.editing) return;
-            setColour(juce::TextEditor::highlightColourId, square::panelBackground);
+            if (!owner.editing) owner.beginEdit();
             selectAll();
+            repaint();
         }
         void focusLost(FocusChangeType cause) override
         {
             CopyPasteTextEditor::focusLost(cause);
-            setColour(juce::TextEditor::highlightColourId, juce::Colour(0xffdddddd));
+            repaint();
         }
+
+        // Skip CopyPasteTextEditor's fallback highlight. AVA draws the
+        // selection at the optical ink height in paintOverChildren().
+        void paint(juce::Graphics& g) override { juce::TextEditor::paint(g); }
 
         void paintOverChildren(juce::Graphics& g) override
         {
-            CopyPasteTextEditor::paintOverChildren(g);
-            if (!owner.editing)
-            {
-                g.fillAll(white);
-                g.setColour(background);
-                g.setFont(getFont());
-                g.drawFittedText(uppercaseText(owner.emptyLabel), getLocalBounds().reduced(gap.pixels(), 0),
-                                 juce::Justification::centred, 1, 0.8f);
-                return;
-            }
-
+            juce::TextEditor::paintOverChildren(g);
             const auto value = getText();
-            if (value.isEmpty()) return;
-
-            // Centre the ink vertically while using JUCE's caret and selection geometry.
-            juce::Rectangle<float> nativeTextArea;
-            for (const auto& area : getTextBounds({0, value.length()}))
-                nativeTextArea = nativeTextArea.getUnion(area.toFloat());
-            if (nativeTextArea.isEmpty()) return;
-
+            const auto font = getFont();
             juce::GlyphArrangement glyphs;
-            glyphs.addLineOfText(getFont(), value, 0.0f, 0.0f);
+            glyphs.addLineOfText(font, value.isNotEmpty() ? value : juce::String("H"), 0.0f, 0.0f);
             juce::Path ink;
             glyphs.createPath(ink);
             const auto inkBounds = ink.getBounds();
             if (inkBounds.isEmpty()) return;
+
+            // Identical geometry to AVA: ink-centred text; native horizontal
+            // positions for the caret and drag selection; a band extending
+            // one pixel below the original caret/selection height.
+            const auto inkHeight = juce::jmax(1, juce::roundToInt(inkBounds.getHeight()));
+            const auto originalBandHeight = juce::jmin(getHeight(), inkHeight + 2);
+            const auto bandTop = (getHeight() - originalBandHeight) / 2;
+            const auto textBand = juce::Rectangle<int>(0, bandTop, getWidth(),
+                juce::jmin(getHeight() - bandTop, originalBandHeight + 1));
+            g.setColour(white);
+            g.fillRect(getLocalBounds().withBottom(textBand.getY()));
+            g.fillRect(getLocalBounds().withTop(textBand.getBottom()));
+
+            const auto selection = getHighlightedRegion();
+            if (hasKeyboardFocus(true) && !selection.isEmpty())
+                for (const auto& area : getTextBounds(selection))
+                {
+                    const auto band = juce::Rectangle<int>(area.getX(), textBand.getY(),
+                                                           area.getWidth(), textBand.getHeight());
+                    g.setColour(square::panelBackground);
+                    g.fillRect(band.getIntersection(getLocalBounds()));
+                }
+
+            if (value.isEmpty())
+            {
+                if (!hasKeyboardFocus(true))
+                {
+                    g.setColour(background);
+                    g.setFont(font);
+                    g.drawFittedText(uppercaseText(owner.emptyLabel), getLocalBounds().reduced(gap.pixels(), 0),
+                                     juce::Justification::centred, 1, 0.8f);
+                }
+                return;
+            }
+
+            juce::Rectangle<float> nativeTextArea;
+            for (const auto& area : getTextBounds({0, value.length()}))
+                nativeTextArea = nativeTextArea.getUnion(area.toFloat());
+            if (nativeTextArea.isEmpty()) return;
 
             const auto shift = juce::AffineTransform::translation(
                 nativeTextArea.getCentreX() - inkBounds.getCentreX(),
@@ -324,11 +445,12 @@ private:
             g.setColour(background);
             g.fillPath(ink, shift);
 
-            if (hasKeyboardFocus(false))
-                for (const auto& area : getTextBounds(getHighlightedRegion()))
+            if (hasKeyboardFocus(true) && !selection.isEmpty())
+                for (const auto& area : getTextBounds(selection))
                 {
-                    const juce::Graphics::ScopedSaveState clip(g);
-                    g.reduceClipRegion(area);
+                    const juce::Graphics::ScopedSaveState clipped(g);
+                    g.reduceClipRegion(juce::Rectangle<int>(area.getX(), textBand.getY(),
+                                                            area.getWidth(), textBand.getHeight()));
                     g.setColour(white);
                     g.fillPath(ink, shift);
                 }
@@ -338,6 +460,20 @@ private:
         SettingsSearch& owner;
         bool selectOnRelease = false;
     };
+
+    class SearchPopupMouseListener final : public juce::MouseListener
+    {
+    public:
+        explicit SearchPopupMouseListener(SettingsSearch& search) : owner(search) {}
+        void mouseDown(const juce::MouseEvent& event) override
+        {
+            if (isSearchContextClick(event.mods) && owner.input.isShowing()
+                && owner.input.getScreenBounds().contains(event.getScreenPosition()))
+                owner.requestClipboardActionsToggle();
+        }
+    private:
+        SettingsSearch& owner;
+    } popupMouseListener { *this };
 
     class Canvas final : public juce::Component, private juce::Timer
     {
@@ -397,6 +533,11 @@ private:
     } outsideClick { *this };
 
     Input input { *this };
+    juce::Component::SafePointer<juce::Component> clipboardCopyTarget;
+    juce::Component::SafePointer<juce::Component> clipboardPasteTarget;
+    juce::Range<int> clipboardSelection;
+    bool clipboardActionsOpen = false;
+    bool clipboardTogglePending = false;
     Canvas resultsCanvas { *this };
     juce::Viewport list;
     juce::Component::SafePointer<juce::Component> listenerRoot;

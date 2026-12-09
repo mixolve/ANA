@@ -69,6 +69,11 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
     search.onLayoutChanged = [this] { resized(); };
     search.onEditingChanged = [this](bool editing)
     { if (onTextEditingChanged) onTextEditingChanged(editing); };
+    search.onClipboardActionsChanged = [this](bool open, bool canCopy, bool canPaste)
+    {
+        if (onSearchClipboardActionsChanged)
+            onSearchClipboardActionsChanged(open, canCopy, canPaste);
+    };
     search.onChoose = [this](ana::ui::SettingsSearch::Result result)
     { if (onSearchResult) onSearchResult(std::move(result)); };
     search.getCandidates = [this]
@@ -104,12 +109,14 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
     overallFullSlider.setRange(0, 1, 1);
     overallFullControl.setSquareStyle([] { return juce::String("OVERALL\nFULL"); });
     overallFullControl.setDiscreteChoiceCount(2);
+    overallFullControl.setBinaryToggle(true);
     overallFullControl.displayTextProvider = [this] { return overallFullSlider.getValue() >= 0.5 ? juce::String("ON") : juce::String("OFF"); };
     overallFullControl.onChoiceClicked = [this] (int) { overallFullSlider.setValue(1.0 - overallFullSlider.getValue(), juce::sendNotificationSync); };
     overallFullSlider.onValueChange = [this] { processor.setScopFullSourceView(overallFullSlider.getValue()>=0.5); };
     scopClearSlider.setRange(0, 1, 1);
     scopClearControl.setSquareStyle([] { return juce::String("CLEAR"); });
     scopClearControl.setDiscreteChoiceCount(2);
+    scopClearControl.setBinaryToggle(true);
     scopClearControl.displayTextProvider = [] { return juce::String("CLEAR"); };
     scopClearControl.onChoiceClicked = [this] (int) { processor.requestScopClear(); };
     scopClearControl.onDiscreteEdited = [this] { scopClearSlider.setValue(0,juce::dontSendNotification); };
@@ -125,6 +132,7 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
     windowWidthSlider.setDoubleClickReturnValue(true, columns);
     windowWidthControl.setSquareStyle([] { return juce::String("WINDOW\nWIDTH"); });
     windowWidthControl.setDiscreteChoiceCount(maximumSettingsColumns - minimumSettingsColumns + 1);
+    windowWidthControl.setCommitDiscreteOnRelease(true);
     windowWidthControl.setNumericControlEnabled(false);
     windowWidthControl.setName("settings.window-width");
     windowWidthSlider.textFromValueFunction = [](double value) { return juce::String(juce::roundToInt(value)); };
@@ -687,6 +695,9 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
 
 SettingsPanel::~SettingsPanel()
 {
+    // SEARCH is destroyed after its owner callbacks; never call back into
+    // a partially destructed SettingsPanel when dismissing clipboard actions.
+    search.onClipboardActionsChanged = {};
     settingsContent.removeMouseListener(this);
     settingsViewport.setViewedComponent(nullptr, false);
 }

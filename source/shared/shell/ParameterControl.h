@@ -69,8 +69,6 @@ public:
     void mouseDown(const juce::MouseEvent& event) override;
     void mouseEnter(const juce::MouseEvent& event) override;
     void mouseMove(const juce::MouseEvent& event) override;
-    void mouseDrag(const juce::MouseEvent& event) override;
-    void mouseUp(const juce::MouseEvent& event) override;
     void mouseExit(const juce::MouseEvent& event) override;
     std::function<void(ParameterControl&)> onChoiceRequested;
     std::function<void(ParameterControl&)> onResetRequested;
@@ -110,7 +108,6 @@ private:
     double dragUnitStep = 0.0;
     bool compact = false;
     bool squareStyle = false;
-    LongPressGesture pressGesture;
     bool titleHovered=false;
     HoverAnimation titleHover { *this, false };
 };

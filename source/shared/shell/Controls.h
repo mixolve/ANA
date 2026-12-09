@@ -10,33 +10,6 @@
 #include <optional>
 #include <vector>
 
-class LongPressGesture final : private juce::Timer
-{
-public:
-    enum class ReleaseResult { none, shortPress, longPress, cancelled };
-
-    explicit LongPressGesture(int delayMsIn = 500) : delayMs(delayMsIn) {}
-    ~LongPressGesture() override { stopTimer(); }
-
-    void begin(bool shouldArmLongPress = true);
-    void markDragged();
-    void cancelArming();
-    void cancel();
-    ReleaseResult release();
-
-    bool isActive() const noexcept { return active; }
-
-    std::function<void()> onArmed;
-
-private:
-    void timerCallback() override;
-
-    int delayMs = 500;
-    bool active = false;
-    bool dragged = false;
-    bool armed = false;
-};
-
 class CopyPasteTextEditor : public juce::TextEditor
 {
 public:
@@ -49,6 +22,9 @@ public:
     void mouseDown(const juce::MouseEvent& event) override;
     void addPopupMenuItems(juce::PopupMenu&, const juce::MouseEvent*) override;
     void performPopupMenuAction(int menuItemID) override;
+    // When a control has an embedded footer, open CP/PST there instead of
+    // creating a floating menu. Return true when the event was handled.
+    std::function<bool()> onInlineClipboardRequested;
 private:
     class EditorLookAndFeel final : public juce::LookAndFeel_V4
     {
@@ -115,7 +91,7 @@ public:
     {
         if (interactionEnabled == enabled) return;
         interactionEnabled=enabled;
-        if(!enabled) { resetHold.cancel(); clickHeld=false; clickFlash=false; }
+        if(!enabled) { clickHeld=false; clickFlash=false; }
         repaint();
     }
     bool isInteractionEnabled() const { return interactionEnabled; }
@@ -141,12 +117,12 @@ public:
     void mouseDown(const juce::MouseEvent& event) override;
     void mouseDrag(const juce::MouseEvent& event) override;
     void mouseUp(const juce::MouseEvent& event) override;
+    bool hitTest(int x, int y) override;
 
 private:
     void timerCallback() override;
     juce::Rectangle<int> squareCaptionBounds() const
     { return ana::ui::square::textBounds(getLocalBounds(), hasSquareRail(), bottomSlotVisible); }
-    ana::ui::square::ResetHold resetHold { *this };
     SlotIndicator slotIndicator;
     int textHorizontalInset=8;
     bool interactionEnabled=true;
@@ -158,7 +134,6 @@ private:
     bool drawBorder = true;
     bool squareStyle = false, squareRailVisible = false, marking = false;
     std::optional<ana::ui::square::Hover> squareHover;
-    ana::ui::square::Hover markerHover { *this };
     ana::ui::square::CaptionClock captionClock;
 };
 

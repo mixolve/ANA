@@ -12,15 +12,6 @@ ParameterControl::ParameterControl(juce::AudioProcessorValueTreeState& state,
     : parameterState(state), sourceParameterId(parameterId),
       titleText(std::move(title)), valueFormatter(std::move(formatter)), valueBox(slider), compact(titleText.isEmpty())
 {
-    pressGesture.onArmed = [this]
-    {
-        if (onResetRequested)
-            onResetRequested(*this);
-
-        // Cancel the armed gesture so mouse-up cannot perform a second action.
-        pressGesture.cancel();
-        repaint();
-    };
     slider.onValueChange = [this]
     {
         repaint();
@@ -58,7 +49,6 @@ ParameterControl::ParameterControl(juce::AudioProcessorValueTreeState& state,
 ParameterControl::~ParameterControl()
 {
     stopTimer();
-    pressGesture.cancel();
 }
 
 void ParameterControl::refreshBinding()
@@ -73,7 +63,6 @@ void ParameterControl::refreshBinding()
     const juce::ScopedValueSetter<bool> blockNotifications(updatingBinding, true);
     valueBox.cancelGesture();
     valueBox.hideEditor(true);
-    pressGesture.cancel();
     valueBox.setNumericControlEnabled(false);
     attachment.reset();
     boundParameterId = id;
@@ -90,6 +79,7 @@ void ParameterControl::refreshBinding()
     };
     valueBox.setNumericControlEnabled(rangeAdjustmentEnabled && supportsRangeAdjustment());
     valueBox.setDiscreteChoiceCount(choiceParameter!=nullptr ? choiceParameter->choices.size() : boolParameter!=nullptr ? 2 : discreteSteps);
+    valueBox.setBinaryToggle(boolParameter != nullptr);
     repaint();
 }
 
@@ -200,15 +190,9 @@ void ParameterControl::resized()
     valueBox.setBounds(valueBounds);
 }
 
-void ParameterControl::mouseDown(const juce::MouseEvent& event)
+void ParameterControl::mouseDown(const juce::MouseEvent&)
 {
     refreshBinding();
-    if (! interactionEnabled || ! event.mods.isLeftButtonDown())
-        return;
-
-    if (titleBounds.contains(event.getPosition())) pressGesture.begin(parameter!=nullptr);
-
-    repaint();
 }
 
 void ParameterControl::mouseEnter(const juce::MouseEvent& event)
@@ -225,27 +209,6 @@ void ParameterControl::mouseMove(const juce::MouseEvent& event)
         titleHover.setHovered(hovered);
         repaint();
     }
-}
-
-void ParameterControl::mouseDrag(const juce::MouseEvent& event)
-{
-    if (! pressGesture.isActive())
-        return;
-
-    if (event.mouseWasDraggedSinceMouseDown())
-    {
-        pressGesture.markDragged();
-        repaint();
-    }
-}
-
-void ParameterControl::mouseUp(const juce::MouseEvent&)
-{
-    if (! pressGesture.isActive())
-        return;
-
-    pressGesture.release();
-    repaint();
 }
 
 void ParameterControl::activateValue()
@@ -278,13 +241,6 @@ void ParameterControl::mouseExit(const juce::MouseEvent&)
     titleHovered = false;
     titleHover.setHovered(false);
 
-    if (! pressGesture.isActive())
-    {
-        repaint();
-        return;
-    }
-
-    pressGesture.cancelArming();
     repaint();
 }
 

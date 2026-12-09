@@ -3,7 +3,6 @@
 #include "shared/shell/SlotsPanel.h"
 #include "shared/shell/NumericValueBox.h"
 #include "shared/shell/HostShortcutDocumentWindow.h"
-#include "shared/shell/InlineResetPrompt.h"
 #include "shared/shell/EdgeResizeHandle.h"
 #include "Editor.h"
 #include "EditorSizeLimits.h"
@@ -122,7 +121,9 @@ public:
         { viewport.setViewPosition(0, juce::roundToInt(scrollSlider.getValue() * maxScroll())); };
         scrollControl.setName("settings-page-vertical-scroll");
         scrollControl.setSquareStyle([] { return juce::String("VERTICAL\nSCROLL"); });
+        scrollControl.setScrollTilePresentation(false);
         scrollControl.setSlotIndicatorVisible(false);
+        scrollControl.setSquareFooterVisible(true);
         scrollControl.setSquareDragScale(-0.5);
         scrollControl.onResetRequested = [this] { scrollSlider.setValue(0.0, juce::sendNotificationSync); };
         addAndMakeVisible(scrollControl);
@@ -155,8 +156,7 @@ public:
 
     void enableInvertShow(bool enabled)
     {
-        scrollControl.setSquareFooterVisible(true);
-        invertShow.setButtonText("INVERT SHOW");
+        invertShow.setButtonText("IS");
         invertShow.setToggleState(enabled, juce::dontSendNotification);
         invertShow.onClick = [this] { if (onInvertShow) onInvertShow(invertShow.getToggleState()); };
         addAndMakeVisible(invertShow);
@@ -194,6 +194,8 @@ public:
             scrollControl.setBounds(header.withLeft(header.getRight() - size));
             bounds.removeFromTop(spacing);
         }
+        // Subpages (ABOUT, SLOTS, SNAPSHOTS) have no help toggle. Keep
+        // SNAPSHOTS' existing INVERT SHOW action across the entire footer.
         if (invertShow.isVisible())
             invertShow.setBounds(footerBounds(scrollControl.getBounds()));
         viewport.setBounds(bounds);
@@ -302,7 +304,6 @@ public:
                    std::function<void(int)> onSelect)
     {
         dismissChoicePrompt();
-        dismissResetPrompt();
 
         juce::Component::SafePointer<SettingsWindowContent> safeContent(this);
         choicePrompt = std::make_unique<ChoicePopup>(
@@ -404,28 +405,6 @@ public:
         choicePrompt.reset();
     }
 
-    void showResetPrompt(ParameterControl& control)
-    {
-        const auto anchorBounds = getLocalArea(&control, control.getTitleBounds());
-        if (anchorBounds.isEmpty())
-            return;
-
-        juce::Component::SafePointer<ParameterControl> safeControl(&control);
-        dismissChoicePrompt();
-        resetPrompt = std::make_unique<InlineResetPrompt>(anchorBounds, false,
-            [safeControl] { if (safeControl != nullptr) safeControl->resetToDefault(); },
-            [safeThis = juce::Component::SafePointer<SettingsWindowContent>(this)]
-            { if (safeThis != nullptr) safeThis->dismissResetPrompt(); });
-        addAndMakeVisible(*resetPrompt);
-        resetPrompt->setBounds(getLocalBounds());
-        resetPrompt->toFront(false);
-    }
-
-    void dismissResetPrompt()
-    {
-        resetPrompt.reset();
-    }
-
     void resized() override
     {
         auto area=getLocalBounds();
@@ -446,11 +425,6 @@ public:
         {
             choicePrompt->setBounds(getLocalBounds());
             choicePrompt->toFront(true);
-        }
-        if (resetPrompt != nullptr)
-        {
-            resetPrompt->setBounds(getLocalBounds());
-            resetPrompt->toFront(true);
         }
     }
 
@@ -484,7 +458,6 @@ private:
     {
         panel.dismissParameterEditors();
         dismissChoicePrompt();
-        dismissResetPrompt();
         if (activePage != nullptr && activePage != &page) activePage->hide();
         activePage = &page;
         page.onBack = [this] { dismissPage(); };
@@ -502,10 +475,14 @@ private:
        #endif
         if (isShowing())
         {
-            if (activePage != nullptr) dock.refreshInvertShow();
+            if (activePage != nullptr)
+            {
+                dock.refreshInvertShow();
+                dock.refreshControlHelp();
+            }
             if (onContentSizeChanged) onContentSizeChanged();
         }
-        controlHelp.update(*this, !dock.dockOnly());
+        controlHelp.update(*this, !dock.dockOnly() && dock.isControlHelpEnabled());
         if (searchTarget != nullptr)
         {
             repaint(getLocalArea(searchTarget, searchTarget->getLocalBounds()));
@@ -573,7 +550,6 @@ private:
     juce::Component::SafePointer<juce::Component> searchTarget;
     uint32_t searchStarted = 0;
     std::unique_ptr<ChoicePopup> choicePrompt;
-    std::unique_ptr<InlineResetPrompt> resetPrompt;
 };
 
 class SnapshotRow final : public juce::Component
@@ -646,6 +622,7 @@ public:
         visibilityControl.setSquareStyle([] { return juce::String("VISI\nBILITY"); });
         visibilitySlider.setRange(0.0, 1.0, 1.0);
         visibilityControl.setDiscreteChoiceCount(2);
+        visibilityControl.setBinaryToggle(true);
         visibilitySlider.onValueChange = [this]
         {
             if (isAvailable()) specView.setSnapshotVisible(snapshotIndex, visibilitySlider.getValue() >= 0.5);
@@ -1430,7 +1407,6 @@ public:
     {
         panelRef.dismissParameterEditors();
         content.dismissChoicePrompt();
-        content.dismissResetPrompt();
         setBackgroundDragSnappingEnabled(content.dock.dockOnly());
         if (content.dock.dockOnly()) content.dismissPage();
         fitToContent();
@@ -1538,7 +1514,6 @@ public:
     void refreshFor(juce::Component& owner)
     {
         content.dismissChoicePrompt();
-        content.dismissResetPrompt();
         showFor(owner);
         // Finish any deferred inline-editor focus restoration before raising
         // the updated settings once. Do not pin it above the main window.
@@ -1550,16 +1525,10 @@ public:
         });
     }
 
-    void showResetPrompt(ParameterControl& control)
-    {
-        content.showResetPrompt(control);
-    }
-
     void hideWindow()
     {
         panelRef.dismissParameterEditors();
         content.dismissChoicePrompt();
-        content.dismissResetPrompt();
         content.dismissPage();
         hideAuxiliaryWindow();
     }
@@ -1852,11 +1821,6 @@ PluginEditor::PluginEditor(PluginProcessor& processorRef)
     {
         if (settingsWindow != nullptr)
             settingsWindow->showChoicePrompt(control);
-    };
-    settingsComponent.onResetRequested = [this] (ParameterControl& control)
-    {
-        if (settingsWindow != nullptr)
-            settingsWindow->showResetPrompt(control);
     };
 
     settingsComponent.onFreezeChanged = [this](bool frozen)
@@ -2255,7 +2219,8 @@ void PluginEditor::syncDisplayedEditorSize()
 
 void PluginEditor::timerCallback()
 {
-    controlHelp.update(*this);
+    controlHelp.update(*this, bool(audioProcessor.getParameters().state.getProperty(
+        ana::ui::controlHelpEnabledProperty, false)));
     if (auto* view = getARAEditorView<ana::offline::EditorView>())
         view->synchroniseClipState();
     if (dockScreensetInitializationComplete)
