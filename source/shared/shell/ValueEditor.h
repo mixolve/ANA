@@ -59,6 +59,9 @@ public:
 
     std::function<void()> onBackgroundClick;
     std::function<void()> onResetRequested;
+    // Enabled only for editable readouts hosted by the main analyzer window.
+    bool closeOnOutsideClick = false;
+    std::function<bool(const juce::Component*)> onAllowReadoutClipboardMouse;
 
     void paintOverChildren(juce::Graphics& graphics) override
     {
@@ -91,6 +94,7 @@ public:
     }
     bool canModalEventBeSentToComponent(const juce::Component* component) override
     {
+        if (onAllowReadoutClipboardMouse && onAllowReadoutClipboardMouse(component)) return true;
         if (component == &inlineClipboard || inlineClipboard.isParentOf(component)) return true;
         if (ana::ui::isEmptyEditorBackground(component)) return true;
         if (isIndicatorDragging() && component==dragTarget.getComponent()) return true;
@@ -102,8 +106,13 @@ public:
     }
     void inputAttemptWhenModal() override
     {
-        auto* clicked=ana::ui::componentAtPointer(*this);
-        if (ana::ui::isEmptyEditorBackground(clicked) && onBackgroundClick) { onBackgroundClick(); return; }
+        auto* clicked = ana::ui::componentAtPointer(*this);
+        if (onAllowReadoutClipboardMouse && onAllowReadoutClipboardMouse(clicked)) return;
+        if ((closeOnOutsideClick || ana::ui::isEmptyEditorBackground(clicked)) && onBackgroundClick)
+        {
+            onBackgroundClick();
+            return;
+        }
         grabKeyboardFocus();
     }
     void mouseDown(const juce::MouseEvent& event) override
@@ -133,7 +142,10 @@ public:
         if (!squareControl && beginIndicatorDrag(event)) return;
         if (event.originalComponent != this && !isParentOf(event.originalComponent))
         {
-            if (event.mods.isLeftButtonDown() && ana::ui::isEmptyEditorBackground(event.originalComponent) && onBackgroundClick)
+            const auto* clicked = event.originalComponent;
+            if (onAllowReadoutClipboardMouse && onAllowReadoutClipboardMouse(clicked)) return;
+            if (event.mods.isLeftButtonDown() && onBackgroundClick
+                && (closeOnOutsideClick || ana::ui::isEmptyEditorBackground(clicked)))
                 onBackgroundClick();
             return;
         }

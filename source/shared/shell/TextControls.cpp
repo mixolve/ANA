@@ -227,6 +227,18 @@ void EllipsisLabel::editorShown(juce::TextEditor* editor)
     editor->setColour(juce::TextEditor::focusedOutlineColourId, juce::Colours::transparentBlack);
     editor->setColour(juce::TextEditor::shadowColourId, juce::Colours::transparentBlack);
 
+    if (auto* clipboardEditor = dynamic_cast<CopyPasteTextEditor*>(editor))
+    {
+        juce::Component::SafePointer<EllipsisLabel> safeLabel(this);
+        juce::Component::SafePointer<CopyPasteTextEditor> safeEditor(clipboardEditor);
+        clipboardEditor->onInlineClipboardRequested = [safeLabel, safeEditor]
+        {
+            return safeLabel != nullptr && safeEditor != nullptr
+                && safeLabel->onReadoutClipboardRequested
+                && safeLabel->onReadoutClipboardRequested(*safeEditor);
+        };
+    }
+
     // Auxiliary windows pass shortcuts to the host except while inline text editing is active.
     if (onEditorVisibilityChanged)
         onEditorVisibilityChanged(true);
@@ -234,8 +246,22 @@ void EllipsisLabel::editorShown(juce::TextEditor* editor)
     alignEditorToPaintedText();
 }
 
+bool EllipsisLabel::canModalEventBeSentToComponent(const juce::Component* target)
+{
+    return (onAllowReadoutClipboardMouse && onAllowReadoutClipboardMouse(target))
+        || juce::Label::canModalEventBeSentToComponent(target);
+}
+
 void EllipsisLabel::inputAttemptWhenModal()
 {
+    // The main-window readout should commit as soon as the user clicks anywhere
+    // outside it, including buttons and other readouts (not just empty space).
+    // CP/PST are allowed to receive modal mouse events instead.
+    if (closeOnOutsideClick)
+    {
+        hideEditor(false);
+        return;
+    }
     auto* clicked=ana::ui::componentAtPointer(*this);
     if (ana::ui::isEmptyEditorBackground(clicked)) { hideEditor(false); return; }
     if (auto* editor=getCurrentTextEditor()) editor->grabKeyboardFocus();
@@ -243,6 +269,7 @@ void EllipsisLabel::inputAttemptWhenModal()
 
 void EllipsisLabel::editorAboutToBeHidden(juce::TextEditor*)
 {
+    if (onReadoutEditorClosed) onReadoutEditorClosed();
     hover.inherit(false);
     // Re-enable host shortcut passthrough after Label finishes TextEditor teardown.
     juce::Component::SafePointer<EllipsisLabel> safeLabel(this);

@@ -412,6 +412,23 @@ public:
             }
         hover.inherit(false);
         editor=std::make_unique<ValueEditor>();
+        if (onReadoutClipboardRequested)
+        {
+            juce::Component::SafePointer<NumericValueBox> safeBox(this);
+            juce::Component::SafePointer<ValueEditor> safeEditor(editor.get());
+            editor->onInlineClipboardRequested = [safeBox, safeEditor]
+            {
+                return safeBox != nullptr && safeEditor != nullptr
+                    && safeBox->onReadoutClipboardRequested
+                    && safeBox->onReadoutClipboardRequested(*safeEditor);
+            };
+            editor->closeOnOutsideClick = closeOnOutsideClick;
+            editor->onAllowReadoutClipboardMouse = [safeBox](const juce::Component* clickedComponent)
+            {
+                return safeBox != nullptr && safeBox->onAllowReadoutClipboardMouse
+                    && safeBox->onAllowReadoutClipboardMouse(clickedComponent);
+            };
+        }
         editor->setIndicatorAnchor(this);
         editor->setSquareControl(isSquare());
         if (isSquare()) editor->onResetRequested = onResetRequested;
@@ -446,6 +463,7 @@ public:
     void hideEditor(bool discard)
     {
         if(!editor) return;
+        if (onReadoutEditorClosed) onReadoutEditorClosed();
         auto closing=std::move(editor);
         const auto text=closing->getText();
         closing->exitModalState(0); closing->setVisible(false);
@@ -497,6 +515,10 @@ public:
     std::function<void()> onClick;
     std::function<void()> onDiscreteEdited;
     std::function<void(bool)> onEditorVisibilityChanged;
+    bool closeOnOutsideClick = false;
+    std::function<bool(CopyPasteTextEditor&)> onReadoutClipboardRequested;
+    std::function<bool(const juce::Component*)> onAllowReadoutClipboardMouse;
+    std::function<void()> onReadoutEditorClosed;
 private:
     bool isTwoPositionDiscrete() const
     {

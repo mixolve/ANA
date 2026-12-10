@@ -66,6 +66,13 @@ public:
     void editorShown(juce::TextEditor* editor) override;
     void editorAboutToBeHidden(juce::TextEditor* editor) override;
     void inputAttemptWhenModal() override;
+    bool canModalEventBeSentToComponent(const juce::Component* target) override;
+    // Main-window readouts close on a click outside and use the UD-row
+    // clipboard controls; auxiliary editable labels retain their own menu.
+    bool closeOnOutsideClick = false;
+    std::function<bool(CopyPasteTextEditor&)> onReadoutClipboardRequested;
+    std::function<bool(const juce::Component*)> onAllowReadoutClipboardMouse;
+    std::function<void()> onReadoutEditorClosed;
     void textEditorTextChanged(juce::TextEditor&) override {}
     void textEditorFocusLost(juce::TextEditor&) override {}
     std::function<void(bool)> onEditorVisibilityChanged;

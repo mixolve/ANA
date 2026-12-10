@@ -52,6 +52,7 @@ public:
     int getSelectedChoiceIndex() const noexcept;
     bool isDiscreteGestureActive() const noexcept { return valueBox.isDiscreteGestureActive(); }
     void setSelectedChoiceIndex(int choiceIndex);
+    NumericValueBox& getValueBox() noexcept { return valueBox; }
     juce::Rectangle<int> getValueBounds() const noexcept { return valueBounds; }
     juce::Rectangle<int> getTitleBounds() const noexcept { return titleBounds; }
     void cancelPendingEditor();

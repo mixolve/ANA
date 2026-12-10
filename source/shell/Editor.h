@@ -75,6 +75,10 @@ private:
     void refreshOfflineUpdateStatus();
     void syncDisplayedEditorSize();
     void updateAlwaysOnTop();
+    void showReadoutClipboard(CopyPasteTextEditor& editor);
+    void hideReadoutClipboard();
+    void performReadoutClipboardAction(bool paste);
+    void refreshReadoutClipboardState();
 
 #if JUCE_MAC
     void* squareResizeKeyboardMonitor = nullptr;
@@ -87,6 +91,10 @@ private:
     CorrView corrDisplay;
     LvlsView lvlsDisplay;
     ControlButton updateButton { "UD" };
+    ControlButton readoutCopyButton { "CP" };
+    ControlButton readoutPasteButton { "PST" };
+    juce::Component::SafePointer<CopyPasteTextEditor> readoutClipboardEditor;
+    juce::Range<int> readoutClipboardSelection { 0, 0 };
     ana::ui::ControlHelp controlHelp;
     std::unique_ptr<SettingsWindow> settingsWindow;
     std::unique_ptr<SnapshotsWindowContent> snapshotsContent;

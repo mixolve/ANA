@@ -59,20 +59,38 @@ void PluginEditor::resized()
     scopBounds.setTop(topRowY - ana::ui::gap.pixels());
     scopBounds.setBottom(getHeight());
     const int updateWidth=ana::ui::controlHeight;
+    const auto clipboardVisible = readoutCopyButton.isVisible();
+    const auto gap = ana::ui::gap.pixels();
+    const auto copyWidth = juce::jmax(updateWidth,
+        ana::ui::getTextPixelWidth(ana::ui::makeFont(), "CP") + 4);
+    const auto pasteWidth = juce::jmax(updateWidth,
+        ana::ui::getTextPixelWidth(ana::ui::makeFont(), "PST") + 4);
+    // CP/PST are temporary overlays. Do not change the analyzer header's
+    // reserved width when they appear: the cursor readouts must stay put.
+    const auto overlayWidth = updateWidth + gap;
     for(auto* view:std::array<juce::Component*,4>{ &scopDisplay,&specDisplay,&corrDisplay,&lvlsDisplay })
     {
         const auto viewTop = view == &scopDisplay ? scopBounds.getY() : area.getY();
-        view->getProperties().set("topLeftOverlayWidth",updateWidth+ana::ui::gap.pixels());
+        view->getProperties().set("topLeftOverlayWidth",overlayWidth);
         view->getProperties().set("topLeftOverlayBottom", topRowY + updateWidth - viewTop);
     }
     updateButton.setVisible(true);
     updateButton.setBounds(area.getX(), topRowY, updateWidth, updateWidth);
+    readoutCopyButton.setBounds(area.getX() + updateWidth + gap, topRowY,
+                                copyWidth, updateWidth);
+    readoutPasteButton.setBounds(area.getX() + updateWidth + copyWidth + 2 * gap, topRowY,
+                                 pasteWidth, updateWidth);
     scopDisplay.setBounds(scopBounds);
     specDisplay.setBounds(area);
     corrDisplay.setBounds(area);
     lvlsDisplay.setBounds(area);
     scopDisplay.resized(); specDisplay.resized(); corrDisplay.resized(); lvlsDisplay.resized();
     updateButton.toFront(false);
+    if (clipboardVisible)
+    {
+        readoutCopyButton.toFront(false);
+        readoutPasteButton.toFront(false);
+    }
 
     if (cornerResizer != nullptr)
     {

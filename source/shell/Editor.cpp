@@ -1704,6 +1704,56 @@ PluginEditor::PluginEditor(PluginProcessor& processorRef)
     };
     addChildComponent(updateButton);
     updateButton.setVisible(true);
+
+    // Two independent buttons in the UD row, styled exactly like UD.
+    for (auto* button : { &readoutCopyButton, &readoutPasteButton })
+    {
+        button->setSlotIndicatorVisible(false);
+        button->setTextHorizontalInset(2);
+        button->setMouseClickGrabsKeyboardFocus(false);
+        addChildComponent(*button);
+    }
+    readoutCopyButton.setTooltip("COPY READOUT SELECTION");
+    readoutPasteButton.setTooltip("PASTE INTO READOUT");
+    readoutCopyButton.onClick = [this] { performReadoutClipboardAction(false); };
+    readoutPasteButton.onClick = [this] { performReadoutClipboardAction(true); };
+
+    // Both inline labels (SCOP) and compact numeric readouts (SPEC/MAP,
+    // CORR) use the same UD-row clipboard controls. Pure display-only cursor
+    // labels are deliberately left non-editable.
+    const auto configureReadout = [this](auto& control)
+    {
+        control.closeOnOutsideClick = true;
+        control.onReadoutClipboardRequested = [this](CopyPasteTextEditor& editor)
+        {
+            showReadoutClipboard(editor);
+            return true;
+        };
+        control.onAllowReadoutClipboardMouse = [this](const juce::Component* target)
+        {
+            return target == &readoutCopyButton || target == &readoutPasteButton
+                || (target != nullptr && (readoutCopyButton.isParentOf(target)
+                                        || readoutPasteButton.isParentOf(target)));
+        };
+        control.onReadoutEditorClosed = [this] { hideReadoutClipboard(); };
+    };
+    const auto configureReadouts = [&](auto&& visit, juce::Component& parent) -> void
+    {
+        if (auto* label = dynamic_cast<EllipsisLabel*>(&parent))
+        {
+            if (label->isEditable()) configureReadout(*label);
+        }
+        else if (auto* parameter = dynamic_cast<ParameterControl*>(&parent))
+        {
+            auto& box = parameter->getValueBox();
+            if (!box.isSquare()) configureReadout(box);
+        }
+        for (auto* child : parent.getChildren())
+            visit(visit, *child);
+    };
+    for (auto* view : std::array<juce::Component*, 4> { &scopDisplay, &specDisplay, &corrDisplay, &lvlsDisplay })
+        configureReadouts(configureReadouts, *view);
+
     refreshButton.onClick = [this]
     {
         audioProcessor.requestOfflineRefresh();
@@ -1879,6 +1929,27 @@ PluginEditor::PluginEditor(PluginProcessor& processorRef)
 
 PluginEditor::~PluginEditor()
 {
+    // Disconnect all main-view callbacks before their owner is destroyed.
+    const auto detachReadout = [](auto& control)
+    {
+        control.onReadoutClipboardRequested = {};
+        control.onAllowReadoutClipboardMouse = {};
+        control.onReadoutEditorClosed = {};
+    };
+    const auto detachReadouts = [&](auto&& visit, juce::Component& parent) -> void
+    {
+        if (auto* label = dynamic_cast<EllipsisLabel*>(&parent))
+            detachReadout(*label);
+        else if (auto* parameter = dynamic_cast<ParameterControl*>(&parent))
+            detachReadout(parameter->getValueBox());
+        for (auto* child : parent.getChildren())
+            visit(visit, *child);
+    };
+    for (auto* view : std::array<juce::Component*, 4> { &scopDisplay, &specDisplay, &corrDisplay, &lvlsDisplay })
+        detachReadouts(detachReadouts, *view);
+    readoutClipboardEditor = nullptr;
+    readoutCopyButton.setVisible(false);
+    readoutPasteButton.setVisible(false);
     stopTimer();
     if (auto* view = getARAEditorView<ana::offline::EditorView>())
         view->detachStateProcessor();
@@ -2045,6 +2116,8 @@ void PluginEditor::showAnalyzerSettings(const bool shouldShowSettings)
 void PluginEditor::showAnalyzerPage(const ana::AnalyzerPage page,
                                                const bool shouldShowSettings)
 {
+    if (page != activePage && readoutCopyButton.isVisible())
+        hideReadoutClipboard();
     const auto previousPage = activePage;
     activePage = page;
     audioProcessor.setAnalyzerPageState(page);
@@ -2219,6 +2292,7 @@ void PluginEditor::syncDisplayedEditorSize()
 
 void PluginEditor::timerCallback()
 {
+    refreshReadoutClipboardState();
     controlHelp.update(*this, bool(audioProcessor.getParameters().state.getProperty(
         ana::ui::controlHelpEnabledProperty, false)));
     if (auto* view = getARAEditorView<ana::offline::EditorView>())
@@ -2374,6 +2448,74 @@ bool PluginEditor::keyPressed(const juce::KeyPress& key)
         return true;
     }
     return juce::AudioProcessorEditor::keyPressed(key);
+}
+
+void PluginEditor::refreshReadoutClipboardState()
+{
+    if (!readoutCopyButton.isVisible() && !readoutPasteButton.isVisible())
+        return;
+
+    auto* editor = readoutClipboardEditor.getComponent();
+    if (editor == nullptr)
+    {
+        hideReadoutClipboard();
+        return;
+    }
+
+    // Selection may change via the keyboard or pointer while CP/PST are open.
+    // Do not rely on the selection captured on the initial right click.
+    readoutClipboardSelection = editor->getHighlightedRegion();
+    readoutCopyButton.setInteractionEnabled(!readoutClipboardSelection.isEmpty());
+    readoutPasteButton.setInteractionEnabled(!editor->isReadOnly());
+}
+
+void PluginEditor::showReadoutClipboard(CopyPasteTextEditor& editor)
+{
+    // A second right click on the same editor closes the inline menu.
+    if (readoutCopyButton.isVisible() && readoutClipboardEditor == &editor)
+    {
+        hideReadoutClipboard();
+        editor.grabKeyboardFocus();
+        return;
+    }
+
+    readoutClipboardEditor = &editor;
+    readoutCopyButton.setVisible(true);
+    readoutPasteButton.setVisible(true);
+    refreshReadoutClipboardState();
+    resized();
+    editor.grabKeyboardFocus();
+}
+
+void PluginEditor::hideReadoutClipboard()
+{
+    const auto wasVisible = readoutCopyButton.isVisible() || readoutPasteButton.isVisible();
+    readoutCopyButton.setVisible(false);
+    readoutPasteButton.setVisible(false);
+    readoutClipboardEditor = nullptr;
+    readoutClipboardSelection = { 0, 0 };
+    if (wasVisible) resized();
+}
+
+void PluginEditor::performReadoutClipboardAction(bool paste)
+{
+    auto editor = readoutClipboardEditor;
+    if (editor == nullptr) { hideReadoutClipboard(); return; }
+
+    const auto selection = editor->getHighlightedRegion();
+    // Never copy the old selection after the user has cleared it.
+    if ((!paste && selection.isEmpty()) || (paste && editor->isReadOnly()))
+    {
+        refreshReadoutClipboardState();
+        return;
+    }
+
+    hideReadoutClipboard();
+    if (editor == nullptr) return;
+    editor->setHighlightedRegion(selection);
+    editor->performPopupMenuAction(paste ? juce::StandardApplicationCommandIDs::paste
+                                         : juce::StandardApplicationCommandIDs::copy);
+    if (editor != nullptr && editor->isShowing()) editor->grabKeyboardFocus();
 }
 
 void PluginEditor::mouseDown(const juce::MouseEvent& event)
