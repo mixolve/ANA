@@ -18,9 +18,13 @@ int lvlsScaleLabelWidth() noexcept { return ana::ui::textControlWidth(3); }
 int lvlsReadoutWidth() noexcept { return ana::ui::textControlWidth(7); }
 int metricReadoutWidth() noexcept { return ana::ui::textControlWidth(7); }
 int metricLabelWidth(const char* label) noexcept { return ana::ui::textControlWidth(label); }
-constexpr std::array<const char*, 10> metricNames {
-    "TP", "LRA", "HW+", "HW-", "PEAK-LR-DIFF", "RMS-LR-DIFF",
-    "PEAK-MS-DIFF", "RMS-MS-DIFF", "", "RMS-HW-DIFF"
+constexpr std::array<const char*, 12> metricNames {
+    "TP", "LRA",
+    "HW+", "HW-",
+    "PEAK-LR", "LUFS-LR",
+    "PEAK-MS", "LUFS-MS",
+    "RMS-LR", "RMS-HW",
+    "RMS-MS", "LUFS-HW"
 };
 int metricsLabelWidth() noexcept
 {
@@ -45,6 +49,7 @@ struct LvlsMetricCell
 struct LvlsMetricsLayout
 {
     juce::Rectangle<int> header;
+    juce::Rectangle<int> diffsHeader;
     std::array<LvlsMetricCell, metricNames.size()> cells {};
 };
 
@@ -55,36 +60,31 @@ LvlsMetricsLayout makeLvlsMetricsLayout(juce::Rectangle<int> bounds,juce::Rectan
         return layout;
     layout.header = bounds.removeFromTop(std::min(ana::ui::controlHeight, bounds.getHeight())).getIntersection(headerBounds);
     ana::ui::gap.removeFromTop(bounds);
-    const auto labelWidth = metricsLabelWidth();
-    const auto readoutWidth = metricReadoutWidth();
-    const auto cellWidth = std::max(0,std::min(labelWidth+ana::ui::gap.pixels()+readoutWidth,
-        (layout.header.getWidth()-ana::ui::gap.pixels())/2));
-    const auto gridWidth=2*cellWidth+ana::ui::gap.pixels();
-    bounds.setX(layout.header.getX()+(layout.header.getWidth()-gridWidth)/2);
-    bounds.setWidth(gridWidth);
     const auto gap = ana::ui::gap.pixels();
     constexpr int columns = 2;
-    const auto rowGap = gap;
+    constexpr int fields = columns * 2;
+    const auto availableWidth = std::max(0, layout.header.getWidth() - (fields - 1) * gap);
+    const auto fieldBounds = [&](int field, int rowOffset)
+    {
+        const auto left = availableWidth * field / fields;
+        const auto right = availableWidth * (field + 1) / fields;
+        return juce::Rectangle<int>(layout.header.getX() + field * gap + left,
+                                    bounds.getY() + rowOffset, right - left,
+                                    ana::ui::controlHeight).getIntersection(bounds);
+    };
+    constexpr int rowsBeforeDiffs = 2;
+    const auto rowStep = ana::ui::controlHeight + gap;
+    layout.diffsHeader = layout.header.translated(0, (rowsBeforeDiffs + 1) * rowStep);
     for (size_t index = 0; index < layout.cells.size(); ++index)
     {
         const auto rowIndex = static_cast<int>(index) / columns;
         const auto columnIndex = static_cast<int>(index) % columns;
         if (juce::String(metricNames[index]).isEmpty())
             continue;
-        const auto rowOffset = rowIndex * (ana::ui::controlHeight + rowGap)
-            + (rowIndex > 1 ? gap : 0);
-        auto cellBounds = juce::Rectangle<int> {
-            bounds.getX() + columnIndex * (cellWidth + gap),
-            bounds.getY() + rowOffset,
-            std::max(0, std::min(cellWidth, bounds.getWidth() - columnIndex * (cellWidth + gap))),
-            std::max(0, std::min(ana::ui::controlHeight,
-                     bounds.getHeight() - rowOffset))
-        };
-        if (cellBounds.getWidth() <= 0 || cellBounds.getHeight() <= 0)
-            continue;
-        layout.cells[index].label = cellBounds.removeFromLeft(std::min(labelWidth, cellBounds.getWidth()));
-        ana::ui::gap.removeFromLeft(cellBounds);
-        layout.cells[index].readout = cellBounds.removeFromLeft(std::min(readoutWidth, cellBounds.getWidth()));
+        const auto rowOffset = rowIndex * rowStep
+            + (rowIndex >= rowsBeforeDiffs ? rowStep : 0);
+        layout.cells[index].label = fieldBounds(2 * columnIndex, rowOffset);
+        layout.cells[index].readout = fieldBounds(2 * columnIndex + 1, rowOffset);
     }
     return layout;
 }
@@ -101,8 +101,8 @@ juce::String formatLevelDifference(const float first, const float second)
 {
     constexpr auto silence = ana::lvls::LvlsProcessor::minimumDecibels + 0.05f;
     if (first <= silence && second <= silence) return "---";
-    if (first <= silence) return "-inf";
-    if (second <= silence) return "+inf";
+    if (first <= silence) return "-INF";
+    if (second <= silence) return "+INF";
     const auto difference = first - second;
     return juce::String::formatted("%+07.2f", std::abs(difference) < 0.005f ? 0.0f : difference);
 }
@@ -111,7 +111,7 @@ using ana::ui::analyzer_detail::formatReadoutLevel;
 
 juce::String formatLufsReadout(const double level)
 {
-    return level <= -119.9 ? juce::String("-inf") : formatReadoutLevel(level);
+    return level <= -119.9 ? juce::String("-INF") : formatReadoutLevel(level);
 }
 
 juce::String formatLevelScaleTick(const int value)
@@ -153,6 +153,21 @@ LvlsView::LvlsView(PluginProcessor& processorRef)
     peakModeButton.setToggleState(showPeakLvls, juce::dontSendNotification);
     rmsModeButton.setToggleState(! showPeakLvls, juce::dontSendNotification);
     peakChannelModeButton.setToggleState(showMidSideLvls, juce::dontSendNotification);
+    loudnessChannelButton.onClick = [this]
+    {
+        setPersistentParameter(PluginProcessor::lvlsLoudnessChannelParameterId,
+                               static_cast<float>((loudnessChannel + 1) % 3));
+        timerCallback();
+    };
+    stereoInputButton.onClick = [this]
+    {
+        setPersistentParameter(PluginProcessor::lvlsStereoInputParameterId,
+                               static_cast<float>((stereoInput + 1) % 3));
+        timerCallback();
+    };
+    stereoInputButton.getProperties().set("controlHelp", "LR / L / R. Selects both channels, left or right in ST mode. M and S keep your selection.");
+    addAndMakeVisible(stereoInputButton);
+    addAndMakeVisible(loudnessChannelButton);
     addAndMakeVisible(peakModeButton);
     addAndMakeVisible(rmsModeButton);
     addAndMakeVisible(peakChannelModeButton);
@@ -234,7 +249,7 @@ void LvlsView::paint(juce::Graphics& graphics)
                               juce::roundToInt(bounds.getWidth()), 1);
 
             const auto labelY = lineY - ana::ui::controlHeight / 2;
-            const auto label = lufsScale && tick <= -120 ? juce::String("-inf")
+            const auto label = lufsScale && tick <= -120 ? juce::String("-INF")
                                                           : formatLevelScaleTick(tick);
             graphics.setColour(ana::ui::light);
             if (drawLeftLabels)
@@ -287,8 +302,8 @@ void LvlsView::paint(juce::Graphics& graphics)
             graphics.setFont(displayFont);
             graphics.setColour(ana::ui::white);
             const auto readoutValue = showPeakLvls
-                ? readoutPeakValues.peakDecibels[channel] : readoutPeakValues.rmsDecibels[channel];
-            graphics.drawText(readoutValue <= -119.95f ? juce::String("-inf")
+                ? readoutValues.peakDecibels[channel] : readoutValues.rmsDecibels[channel];
+            graphics.drawText(readoutValue <= -119.95f ? juce::String("-INF")
                                                      : formatReadoutLevel(readoutValue), ana::ui::readoutTextBounds(readoutBounds),
                               juce::Justification::centred, true);
         }
@@ -311,7 +326,7 @@ void LvlsView::paint(juce::Graphics& graphics)
         graphics.setColour(ana::ui::dark); graphics.fillRect(maximumBounds);
         graphics.setColour(ana::ui::light); graphics.drawRect(maximumBounds, 1.0f);
         graphics.setColour(ana::ui::white);
-        graphics.drawText(maximum <= -119.95f ? juce::String("-inf") : formatLufsReadout(maximum),
+        graphics.drawText(maximum <= -119.95f ? juce::String("-INF") : formatLufsReadout(maximum),
                           ana::ui::readoutTextBounds(maximumBounds), juce::Justification::centred, true);
         ana::ui::gap.removeFromTop(bounds);
         const auto showReadout = bounds.getHeight() >= ana::ui::controlHeight * 4;
@@ -340,7 +355,7 @@ void LvlsView::paint(juce::Graphics& graphics)
             graphics.setColour(ana::ui::light); graphics.drawRect(readoutBounds, 1.0f);
             graphics.setFont(displayFont);
             graphics.setColour(ana::ui::white);
-            graphics.drawText(readoutValue <= -119.95f ? juce::String("-inf")
+            graphics.drawText(readoutValue <= -119.95f ? juce::String("-INF")
                                                 : formatLufsReadout(readoutValue), ana::ui::readoutTextBounds(readoutBounds),
                               juce::Justification::centred, true);
         }
@@ -382,7 +397,7 @@ void LvlsView::paint(juce::Graphics& graphics)
             graphics.setColour(ana::ui::dark); graphics.fillRect(maximumBounds);
             graphics.setColour(ana::ui::light); graphics.drawRect(maximumBounds, 1.0f);
             graphics.setColour(ana::ui::white);
-            graphics.drawText(maximum <= -119.95f ? juce::String("-inf") : formatReadoutLevel(maximum),
+            graphics.drawText(maximum <= -119.95f ? juce::String("-INF") : formatReadoutLevel(maximum),
                               ana::ui::readoutTextBounds(maximumBounds), juce::Justification::centred, true);
         }
         ana::ui::gap.removeFromTop(peakRmsBounds);
@@ -396,7 +411,8 @@ void LvlsView::paint(juce::Graphics& graphics)
     if (visibleParts[1])
     {
         const auto lufsGroupWidth = lufsLvlsHorizontalBounds.getWidth();
-        auto loudnessHeader = reserveHeaderButtons(*this,lufsLvlsHorizontalBounds.removeFromTop(ana::ui::controlHeight));
+        auto loudnessHeader = loudnessHeaderBounds(lufsBounds);
+        loudnessHeader.setRight(stereoInputButton.getX() - ana::ui::gap.pixels());
         graphics.setColour(ana::ui::light);
         graphics.setColour(ana::ui::dark); graphics.fillRect(loudnessHeader);
         graphics.setColour(ana::ui::light); graphics.drawRect(loudnessHeader, 1.0f);
@@ -420,19 +436,26 @@ void LvlsView::paint(juce::Graphics& graphics)
     {
         const auto metrics = makeLvlsMetricsLayout(metricsBounds,reserveHeaderButtons(*this,metricsBounds.withHeight(ana::ui::controlHeight)));
         graphics.setFont(displayFont);
-        graphics.setColour(ana::ui::light);
-        graphics.setColour(ana::ui::dark); graphics.fillRect(metrics.header);
-        graphics.setColour(ana::ui::light); graphics.drawRect(metrics.header, 1.0f);
-        graphics.setColour(ana::ui::white);
-        graphics.drawText("OTHERS", metrics.header, juce::Justification::centred, true);
+        const auto drawHeader = [&](const juce::String& title, juce::Rectangle<int> bounds)
+        {
+            graphics.setColour(ana::ui::dark);
+            graphics.fillRect(bounds);
+            graphics.setColour(ana::ui::light);
+            graphics.drawRect(bounds, 1);
+            graphics.setColour(ana::ui::white);
+            graphics.drawText(title, bounds, juce::Justification::centred, true);
+        };
+        drawHeader("OTHERS", metrics.header);
+        drawHeader("DIFFS", metrics.diffsHeader);
         const std::array<juce::String, metricNames.size()> readouts {
-            metricsTruePeak <= -119.95f ? juce::String("-inf")
+            metricsTruePeak <= -119.95f ? juce::String("-INF")
                 : formatReadoutLevel(metricsTruePeak),
             formatReadoutLevel(loudnessRange),
             halfWaveReadouts[0], halfWaveReadouts[1],
-            metricsDifferenceReadouts[0], metricsDifferenceReadouts[2],
-            metricsDifferenceReadouts[1], metricsDifferenceReadouts[3],
-            "", halfWaveRmsDifferenceReadout
+            metricsDifferenceReadouts[0], formatLevelDifference(readoutValues.integratedLR[0], readoutValues.integratedLR[1]),
+            metricsDifferenceReadouts[1], formatLevelDifference(readoutValues.integratedMS[0], readoutValues.integratedMS[1]),
+            metricsDifferenceReadouts[2], halfWaveRmsDifferenceReadout,
+            metricsDifferenceReadouts[3], formatLevelDifference(readoutValues.integratedHW[0], readoutValues.integratedHW[1])
         };
         for (size_t index = 0; index < metrics.cells.size(); ++index)
         {
@@ -453,8 +476,25 @@ void LvlsView::paint(juce::Graphics& graphics)
 
 }
 
+juce::Rectangle<int> LvlsView::loudnessHeaderBounds(juce::Rectangle<int> part) const
+{
+    const auto gap = ana::ui::gap.pixels();
+    const auto scaleWidth = lvlsScaleLabelWidth() + gap;
+    const auto columnWidth = std::max(ana::lvls::meterWidth + 2, lvlsReadoutWidth());
+    if (part.getWidth() >= 3 * columnWidth + 2 * gap + 2 * scaleWidth)
+        part.reduce(scaleWidth, 0);
+    return reserveHeaderButtons(*this, part.withHeight(ana::ui::controlHeight));
+}
+
 void LvlsView::resized()
 {
+    const auto showLoudness = getVisibleParts()[1];
+    loudnessChannelButton.setVisible(showLoudness);
+    stereoInputButton.setVisible(showLoudness);
+    auto header = loudnessHeaderBounds(getPartBounds()[1]);
+    loudnessChannelButton.setBounds(header.removeFromRight(ana::ui::textControlWidth("ST")));
+    ana::ui::gap.removeFromRight(header);
+    stereoInputButton.setBounds(header.removeFromRight(ana::ui::textControlWidth("LR")));
     layoutPeakModeButtons();
     repaint();
 }
@@ -654,10 +694,7 @@ void LvlsView::timerCallback()
     if (!isShowing()) return;
     refreshPersistentViewState();
     auto* displayedLvls = &processor.getLvlsProcessor();
-    auto* displayedLoudness = &processor.getLvlsLoudnessProcessor();
-    auto* displayedMetrics = &processor.getLvlsMetricsProcessor();
-    auto displayRevision = displayedLvls->getRevision()
-        + displayedLoudness->getRevision() + displayedMetrics->getRevision();
+    auto displayRevision = displayedLvls->getRevision();
     std::shared_ptr<const ana::offline::AnalysisResult> analysis;
     if (processor.isOfflineMode())
     {
@@ -668,8 +705,6 @@ void LvlsView::timerCallback()
         if (analysis == nullptr || analysis->lvls == nullptr)
             return;
         displayedLvls = analysis->lvls.get();
-        displayedLoudness = displayedLvls;
-        displayedMetrics = displayedLvls;
         displayRevision = analysis->revision;
     }
     const auto offlineMode = processor.isOfflineMode();
@@ -685,30 +720,30 @@ void LvlsView::timerCallback()
         processor, PluginProcessor::lvlsReadoutIntervalMsParameterId,
         ana::lvls::defaultReadoutIntervalMilliseconds)));
     const auto now = static_cast<uint32_t>(juce::Time::getMillisecondCounter());
-    const std::array<uint64_t, 3> resetEpochs {
-        displayedLvls->getResetEpoch(), displayedLoudness->getResetEpoch(),
-        displayedMetrics->getResetEpoch()
-    };
+    const auto resetEpoch = displayedLvls->getResetEpoch();
     const auto intervalChanged = intervalMs != lastReadoutIntervalMs;
-    const auto resetChanged = resetEpochs != lastReadoutResetEpochs;
+    const auto resetChanged = resetEpoch != lastReadoutResetEpoch;
     const auto windowDue = ! offlineMode && intervalMs > 0 && readoutWindowStarted
         && static_cast<uint32_t>(now - readoutWindowStartMs) >= static_cast<uint32_t>(intervalMs);
-    if (displayRevision == displayedRevision && ! intervalChanged && ! resetChanged && ! windowDue)
+    const auto selectedMeter = ana::lvls::LvlsProcessor::meterIndex(loudnessChannel, stereoInput);
+    const auto channelChanged = displayedLoudnessChannel != selectedMeter;
+    if (displayRevision == displayedRevision && ! intervalChanged && ! resetChanged && ! windowDue && !channelChanged)
         return;
 
     const auto newAudio = displayRevision != displayedRevision;
     displayedRevision = displayRevision;
-    lastReadoutResetEpochs = resetEpochs;
+    lastReadoutResetEpoch = resetEpoch;
     lastReadoutIntervalMs = intervalMs;
 
-    const auto peak = displayedLvls->getValues();
-    const auto values = displayedLoudness->getValues();
-    const auto metrics = displayedMetrics->getValues();
+    displayedLoudnessChannel = selectedMeter;
+    const auto values = displayedLvls->getValues(static_cast<size_t>(selectedMeter));
+    if (channelChanged)
+        readoutLoudnessValues = values;
 
     // Audio processing and meter ballistics are unaffected by the readout hold.
-    peakValues = peak.peakDecibels;
-    rmsValues = peak.rmsDecibels;
-    peakHoldValues = peak.peakHoldDecibels;
+    peakValues = values.peakDecibels;
+    rmsValues = values.rmsDecibels;
+    peakHoldValues = values.peakHoldDecibels;
     momentaryLufs = values.momentaryLufs;
     shortTermLufs = values.shortTermLufs;
     integratedLufs = values.integratedLufs;
@@ -717,21 +752,20 @@ void LvlsView::timerCallback()
     {
         // Static item results: true peak / whole-duration RMS, M/S window
         // maxima and final gated I. No trailing block or running I maximum.
-        readoutPeakValues = peak;
-        readoutPeakValues.peakDecibels = peak.peakMaximumDecibels;
-        readoutPeakValues.peakHoldDecibels = peak.peakMaximumDecibels;
-        readoutPeakValues.rmsDecibels = peak.wholeRmsDecibels;
-        readoutPeakValues.rmsMaximumDecibels = peak.wholeRmsDecibels;
-        peakValues = peak.peakMaximumDecibels;
-        peakHoldValues = peak.peakMaximumDecibels;
-        rmsValues = peak.wholeRmsDecibels;
+        readoutValues = values;
+        readoutValues.peakDecibels = values.peakMaximumDecibels;
+        readoutValues.peakHoldDecibels = values.peakMaximumDecibels;
+        readoutValues.rmsDecibels = values.wholeRmsDecibels;
+        readoutValues.rmsMaximumDecibels = values.wholeRmsDecibels;
+        peakValues = values.peakMaximumDecibels;
+        peakHoldValues = values.peakMaximumDecibels;
+        rmsValues = values.wholeRmsDecibels;
         readoutLoudnessValues = values;
         readoutLoudnessValues.momentaryLufs = values.momentaryMaximumLufs;
         readoutLoudnessValues.shortTermLufs = values.shortTermMaximumLufs;
         readoutLoudnessValues.integratedMaximumLufs = values.integratedLufs;
         momentaryLufs = values.momentaryMaximumLufs;
         shortTermLufs = values.shortTermMaximumLufs;
-        readoutMetricsValues = metrics;
         readoutWindowStarted = false;
     }
     else
@@ -739,36 +773,30 @@ void LvlsView::timerCallback()
         // The audio thread publishes the true peak of *every* block (including
         // between GUI timer callbacks). Consume each batch into this interval.
         const auto newPeaks = displayedLvls->consumeReadoutPeakGains();
-        const auto newMetricPeaks = displayedMetrics->consumeReadoutPeakGains();
         for (size_t channel = 0; channel < pendingPeakReadoutGains.size(); ++channel)
         {
             pendingPeakReadoutGains[channel] = std::max(pendingPeakReadoutGains[channel], newPeaks[channel]);
-            pendingMetricsReadoutGains[channel] = std::max(pendingMetricsReadoutGains[channel], newMetricPeaks[channel]);
         }
         if (intervalMs == 0)
         {
-            readoutPeakValues = peak;
+            readoutValues = values;
             readoutLoudnessValues = values;
-            readoutMetricsValues = metrics;
             readoutWindowStarted = false;
             pendingPeakReadoutGains.fill(0.0f);
-            pendingMetricsReadoutGains.fill(0.0f);
             readoutWindowHasAudio = false;
         }
         else if (! readoutWindowStarted || intervalChanged || resetChanged)
         {
             // Show a useful initial value immediately, then sample-and-hold
             // complete windows at the selected cadence.
-            readoutPeakValues = peak;
+            readoutValues = values;
             readoutLoudnessValues = values;
-            readoutMetricsValues = metrics;
             readoutWindowStartMs = now;
             readoutWindowStarted = true;
             readoutWindowHasAudio = newAudio;
             // The new window starts now. Discard any peak maxima left over
             // from before the panel opened or while another interval was set.
             pendingPeakReadoutGains.fill(0.0f);
-            pendingMetricsReadoutGains.fill(0.0f);
         }
         else
         {
@@ -777,55 +805,50 @@ void LvlsView::timerCallback()
             {
                 if (readoutWindowHasAudio)
                 {
-                    readoutPeakValues = peak;
+                    readoutValues = values;
                     readoutLoudnessValues = values;
-                    readoutMetricsValues = metrics;
                     // PEAK is the true maximum over the whole elapsed interval,
                     // not a decaying meter value sampled at its endpoint.
                     for (size_t channel = 0; channel < pendingPeakReadoutGains.size(); ++channel)
                     {
-                        readoutPeakValues.peakDecibels[channel] = juce::Decibels::gainToDecibels(
+                        readoutValues.peakDecibels[channel] = juce::Decibels::gainToDecibels(
                             std::max(pendingPeakReadoutGains[channel], 1.0e-6f),
-                            ana::lvls::LvlsProcessor::minimumDecibels);
-                        readoutMetricsValues.peakDecibels[channel] = juce::Decibels::gainToDecibels(
-                            std::max(pendingMetricsReadoutGains[channel], 1.0e-6f),
                             ana::lvls::LvlsProcessor::minimumDecibels);
                     }
                 }
                 pendingPeakReadoutGains.fill(0.0f);
-                pendingMetricsReadoutGains.fill(0.0f);
                 readoutWindowHasAudio = false;
                 readoutWindowStartMs = now;
             }
         }
     }
 
-    peakMaximumValues = readoutPeakValues.peakMaximumDecibels;
-    rmsMaximumValues = readoutPeakValues.rmsMaximumDecibels;
-    metricsTruePeak = std::max(readoutMetricsValues.peakMaximumDecibels[0],
-                               readoutMetricsValues.peakMaximumDecibels[1]);
-    const auto& metricPeaks = displayedOffline ? readoutMetricsValues.peakMaximumDecibels
-                                                : readoutMetricsValues.peakDecibels;
-    const auto& metricRms = displayedOffline ? readoutMetricsValues.wholeRmsDecibels
-                                              : readoutMetricsValues.rmsDecibels;
+    peakMaximumValues = readoutValues.peakMaximumDecibels;
+    rmsMaximumValues = readoutValues.rmsMaximumDecibels;
+    metricsTruePeak = std::max(readoutValues.peakMaximumDecibels[0],
+                               readoutValues.peakMaximumDecibels[1]);
+    const auto& metricPeaks = displayedOffline ? readoutValues.peakMaximumDecibels
+                                                : readoutValues.peakDecibels;
+    const auto& metricRms = displayedOffline ? readoutValues.wholeRmsDecibels
+                                              : readoutValues.rmsDecibels;
     metricsDifferenceReadouts = {
         formatLevelDifference(metricPeaks[0], metricPeaks[1]),
         formatLevelDifference(metricPeaks[2], metricPeaks[3]),
         formatLevelDifference(metricRms[0], metricRms[1]),
         formatLevelDifference(metricRms[2], metricRms[3])
     };
-    const auto positiveHalf = readoutMetricsValues.positiveHalfWavePercent;
+    const auto positiveHalf = readoutValues.positiveHalfWavePercent;
     halfWaveReadouts = positiveHalf >= 0.0f
         ? std::array<juce::String, 2> {
             juce::String::formatted("%06.2f", positiveHalf),
             juce::String::formatted("%06.2f", 100.0f - positiveHalf) }
         : std::array<juce::String, 2> { "---", "---" };
     halfWaveRmsDifferenceReadout = positiveHalf < 0.0f ? juce::String("---")
-        : formatReadoutLevel(readoutMetricsValues.halfWaveRmsDifference);
+        : formatReadoutLevel(readoutValues.halfWaveRmsDifference);
     momentaryMaximumLufs = readoutLoudnessValues.momentaryMaximumLufs;
     shortTermMaximumLufs = readoutLoudnessValues.shortTermMaximumLufs;
     integratedMaximumLufs = readoutLoudnessValues.integratedMaximumLufs;
-    loudnessRange = readoutMetricsValues.loudnessRange;
+    loudnessRange = readoutValues.loudnessRange;
     repaint();
 }
 
@@ -846,6 +869,25 @@ void LvlsView::setPersistentParameter(const char* parameterId, const float value
 
 void LvlsView::refreshPersistentViewState()
 {
+    const auto nextChannel = juce::jlimit(0, 2, juce::roundToInt(readParameterValue(
+        processor, PluginProcessor::lvlsLoudnessChannelParameterId, 0.0f)));
+    if (nextChannel != loudnessChannel)
+    {
+        loudnessChannel = nextChannel;
+        constexpr std::array labels { "ST", "M", "S" };
+        loudnessChannelButton.setButtonText(labels[static_cast<size_t>(loudnessChannel)]);
+        loudnessChannelButton.setToggleState(loudnessChannel != 0, juce::dontSendNotification);
+    }
+    stereoInputButton.setEnabled(loudnessChannel == 0);
+    const auto nextInput = juce::jlimit(0, 2, juce::roundToInt(readParameterValue(
+        processor, PluginProcessor::lvlsStereoInputParameterId, 0.0f)));
+    if (nextInput != stereoInput)
+    {
+        stereoInput = nextInput;
+        constexpr std::array labels { "LR", "L", "R" };
+        stereoInputButton.setButtonText(labels[static_cast<size_t>(stereoInput)]);
+        stereoInputButton.setToggleState(stereoInput != 0, juce::dontSendNotification);
+    }
     const auto nextShowPeak = readParameterValue(processor, PluginProcessor::lvlsPeakModeParameterId, 1.0f) >= 0.5f;
     const auto nextShowMidSide = readParameterValue(processor, PluginProcessor::lvlsMidSideModeParameterId, 0.0f) >= 0.5f;
     const auto displayChanged = showPeakLvls != nextShowPeak || showMidSideLvls != nextShowMidSide;

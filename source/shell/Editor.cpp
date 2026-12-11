@@ -123,7 +123,6 @@ public:
         scrollControl.setSquareStyle([] { return juce::String("VERTICAL\nSCROLL"); });
         scrollControl.setScrollTilePresentation(false);
         scrollControl.setSlotIndicatorVisible(false);
-        scrollControl.setSquareFooterVisible(true);
         scrollControl.setSquareDragScale(-0.5);
         scrollControl.onResetRequested = [this] { scrollSlider.setValue(0.0, juce::sendNotificationSync); };
         addAndMakeVisible(scrollControl);
@@ -156,6 +155,7 @@ public:
 
     void enableInvertShow(bool enabled)
     {
+        scrollControl.setSquareFooterVisible(true);
         invertShow.setButtonText("IS");
         invertShow.setToggleState(enabled, juce::dontSendNotification);
         invertShow.onClick = [this] { if (onInvertShow) onInvertShow(invertShow.getToggleState()); };

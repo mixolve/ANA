@@ -5,7 +5,7 @@
 #include "SlotIndicator.h"
 #include <optional>
 
-class NumericValueBox final : public juce::Component, private juce::Slider::Listener, private juce::Timer
+class NumericValueBox final : public juce::Component, private juce::Slider::Listener
 {
 public:
     explicit NumericValueBox(juce::Slider& slider) : target(slider)
@@ -19,7 +19,6 @@ public:
     }
     ~NumericValueBox() override
     {
-        resetWheelChoiceGesture();
         if (!isSquare()) juce::Desktop::getInstance().removeGlobalMouseListener(&external);
         target.removeListener(this);
         hideEditor(true);
@@ -52,6 +51,7 @@ public:
             copy->setScrollOverflowAvailable(scrollOverflowAvailable);
         }
         copy->setDragUnitStep(dragUnitStep);
+        copy->setIntegerParameter(integerParameter);
         copy->setBinaryToggle(binaryToggle);
         copy->setCommitDiscreteOnRelease(commitDiscreteOnRelease);
         copy->setNumericControlEnabled(numeric); copy->displayTextProvider=displayTextProvider;
@@ -85,7 +85,6 @@ public:
     void setSquareDragScale(double scale) { squareDragScale = scale; }
     void setDiscreteChoiceCount(int count)
     {
-        if (choiceCount != count) resetWheelChoiceGesture();
         choiceCount=count;
         resized(); repaint();
     }
@@ -126,9 +125,10 @@ public:
     std::function<void()> onMark;
     bool isSquare() const { return idleText != nullptr; }
     juce::String getSquareCaption() const { return idleText ? idleText() : juce::String(); }
-    bool isDiscreteGestureActive() const noexcept { return squareDrag.active() || wheelChoiceActive || pressed; }
+    bool isDiscreteGestureActive() const noexcept { return squareDrag.active() || pressed; }
+    void setIntegerParameter(bool isInteger) noexcept { integerParameter = isInteger; }
     void cancelGesture() { squareDrag.end(false); direct.end(); pressed=false;
-        marking=false; railPressed=false; resetHandlePressed=false; resetWheelChoiceGesture(); }
+        marking=false; railPressed=false; resetHandlePressed=false; }
     void setNumericControlEnabled(bool enabled) { numeric=enabled; resized(); repaint(); }
     // Disabling the parameter must not disable its independent SL assignment button.
     void setInteractionEnabled(bool enabled)
@@ -201,7 +201,6 @@ public:
     void mouseDown(const juce::MouseEvent& event) override
     {
         if (isSquare() && event.originalComponent != this) return;
-        finishWheelChoiceGesture(true);
         railPressed = resetHandlePressed = false;
         if (scrollTilePresentation && !scrollOverflowAvailable) return;
         // Match AVA: the entire top potentiometer rail is inert for dragging.
@@ -320,9 +319,7 @@ public:
             && !isCurrentlyBlockedByAnotherModalComponent() && editor == nullptr
             && !squareDrag.active() && !direct.isActive() && !pressed && !railPressed && !marking
             && !resetHandlePressed
-            // Two-item choice lists, toggles and binary stepped parameters
-            // must not react to wheel or smooth trackpad gestures.
-            && !isTwoPositionDiscrete() && (numeric || choiceCount > 2)
+            && numeric && choiceCount == 0 && !integerParameter && !isTwoPositionDiscrete()
             && target.getMaximum() > target.getMinimum()
             && !event.mods.isCtrlDown() && !event.mods.isAltDown() && !event.mods.isCommandDown()
             && inside;
@@ -350,48 +347,6 @@ public:
             * (event.mods.isShiftDown() ? 0.1 : 1.0)
             / (4.0 * juce::jmax(1, railTravel));
         if (increment == 0.0) return;
-
-        if (choiceCount > 2)
-        {
-            // The indicator follows fractional wheel/trackpad movement exactly
-            // as it follows a pointer drag. The selected value is quantised;
-            // only the indicator is allowed to occupy intermediate positions.
-            // Stop detection ends the gesture and snaps it to the nearest step.
-            if (wheelChoiceActive
-                && !juce::approximatelyEqual(wheelChoiceLastValue, target.getValue()))
-                resetWheelChoiceGesture(); // The host or another control changed the value.
-            if (!wheelChoiceActive)
-            {
-                wheelChoiceActive = true;
-                wheelChoicePosition = ValueRange::rangePosition(target);
-                wheelChoiceLastValue = target.getValue();
-                wheelChoiceGesture = std::make_unique<juce::Slider::ScopedDragNotification>(target);
-            }
-
-            // Match the pointer drag's wrap-around range for multi-choice lists.
-            const auto period = double(choiceCount) / double(choiceCount - 1);
-            wheelChoicePosition = std::fmod(wheelChoicePosition + increment, period);
-            if (wheelChoicePosition < 0.0) wheelChoicePosition += period;
-            const auto selected = juce::roundToInt(
-                juce::jlimit(0.0, 1.0, wheelChoicePosition) * double(choiceCount - 1));
-            if (!commitDiscreteOnRelease)
-            {
-                // Ordinary multi-position lists apply the nearest choice during
-                // motion, but the marker itself stays at the free wheel position.
-                const auto nextValue = target.proportionOfLengthToValue(double(selected) / double(choiceCount - 1));
-                if (!juce::approximatelyEqual(nextValue, target.getValue()))
-                {
-                    target.setValue(nextValue, juce::sendNotificationSync);
-                    wheelChoiceLastValue = target.getValue();
-                    if (onDiscreteEdited) onDiscreteEdited();
-                }
-            }
-            // WINDOW WIDTH and other release-only controls do not apply their
-            // value until the wheel/trackpad has been idle for this interval.
-            startTimer(170);
-            repaint();
-            return;
-        }
 
         const auto position = juce::jlimit(0.0, 1.0,
             ValueRange::rangePosition(target) + increment);
@@ -530,39 +485,6 @@ private:
         return range.interval > 0.0 && range.end > range.start
             && range.end - range.start <= range.interval * (1.0 + 1.0e-6);
     }
-    void timerCallback() override
-    {
-        finishWheelChoiceGesture(true);
-    }
-    void finishWheelChoiceGesture(bool commit)
-    {
-        stopTimer();
-        if (!wheelChoiceActive) return;
-        const auto position = wheelChoicePosition;
-        wheelChoiceActive = false;
-        // Preserve the drag gesture around the final host value notification.
-        // A cancelled gesture (binding change, hide, disabled control) is never
-        // allowed to commit a pending wheel preview.
-        if (commit && choiceCount > 2 && interactive && isEnabled()
-            && juce::approximatelyEqual(wheelChoiceLastValue, target.getValue()))
-        {
-            const auto selected = juce::roundToInt(
-                juce::jlimit(0.0, 1.0, position) * double(choiceCount - 1));
-            const auto nextValue = target.proportionOfLengthToValue(double(selected) / double(choiceCount - 1));
-            if (!juce::approximatelyEqual(nextValue, target.getValue()))
-            {
-                target.setValue(nextValue, juce::sendNotificationSync);
-                if (onDiscreteEdited) onDiscreteEdited();
-            }
-        }
-        wheelChoiceGesture.reset();
-        wheelChoiceLastValue = target.getValue();
-        repaint(); // The free indicator snaps to the committed discrete position.
-    }
-    void resetWheelChoiceGesture()
-    {
-        finishWheelChoiceGesture(false);
-    }
     SlotIndicator slotIndicator;
     bool bottomSlotVisible=true;
     bool squareFooterVisible=false;
@@ -583,8 +505,7 @@ private:
     {
         return canResetUsingHandle()
             ? ana::ui::square::marker(getLocalBounds(),
-                wheelChoiceActive ? juce::jlimit(0.0, 1.0, wheelChoicePosition)
-                                  : ValueRange::rangePosition(target))
+                ValueRange::rangePosition(target))
             : juce::Rectangle<int>();
     }
     void paintSquare(juce::Graphics& g)
@@ -592,15 +513,13 @@ private:
         const auto enabled=interactive && isEnabled();
         auto position=squareDrag.active() && squareDrag.wasDragged()
             ? juce::jmin(1.0,squareDrag.visualPosition())
-            : wheelChoiceActive ? juce::jlimit(0.0, 1.0, wheelChoicePosition)
-                                : ValueRange::rangePosition(target);
+            : ValueRange::rangePosition(target);
         if (pressed && binaryToggle && choiceCount == 2 && !squareDrag.wasDragged())
             position = position < 0.5 ? 1.0 : 0.0;
         // A two-item choice is committed on mouse-up, unlike a boolean toggle:
         // neither the marker position nor its active colour previews a new value.
         const auto interacting=(pressed && (!isTwoPositionDiscrete() || binaryToggle))
             || (squareDrag.active() && squareDrag.wasDragged())
-            || wheelChoiceActive
             || (editor!=nullptr && editor->isIndicatorDragging());
         if (numeric || choiceCount > 1)
         {
@@ -643,8 +562,8 @@ private:
         else
         {
             const auto previewing = commitDiscreteOnRelease && choiceCount > 1
-                && ((squareDrag.active() && squareDrag.wasDragged()) || wheelChoiceActive);
-            const auto previewPosition = wheelChoiceActive ? wheelChoicePosition : squareDrag.visualPosition();
+                && squareDrag.active() && squareDrag.wasDragged();
+            const auto previewPosition = squareDrag.visualPosition();
             const auto previewChoice = choiceCount > 1
                 ? juce::roundToInt(juce::jlimit(0.0, 1.0, previewPosition) * double(choiceCount - 1)) : 0;
             const auto value = previewing
@@ -709,9 +628,7 @@ private:
     ValueRange direct;
     std::unique_ptr<ValueEditor> editor;
     HoverAnimation hover { *this };
-    std::unique_ptr<juce::Slider::ScopedDragNotification> wheelChoiceGesture;
-    double wheelChoicePosition = 0.0, wheelChoiceLastValue = 0.0;
-    bool wheelChoiceActive = false;
+    bool integerParameter = false;
     bool numeric=true,interactive=true,pressed=false,marqueePending=false;
     bool scrollTilePresentation=false,keepScrollCaptionActive=false,scrollOverflowAvailable=true;
     bool commitDiscreteOnRelease=false;

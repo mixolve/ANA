@@ -489,8 +489,6 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
                     parameter->setValueNotifyingHost(1.0f);
                 button->setToggleState(true, juce::dontSendNotification);
             }
-            processor.clearLvlsProcessor(parameterId == PluginProcessor::lvlsPeakRmsVisibleParameterId ? 0
-                                         : parameterId == PluginProcessor::lvlsLoudnessVisibleParameterId ? 1 : 2);
             displaySettingChanged();
         };
     }

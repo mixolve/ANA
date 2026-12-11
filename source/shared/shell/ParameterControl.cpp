@@ -80,6 +80,7 @@ void ParameterControl::refreshBinding()
     valueBox.setNumericControlEnabled(rangeAdjustmentEnabled && supportsRangeAdjustment());
     valueBox.setDiscreteChoiceCount(choiceParameter!=nullptr ? choiceParameter->choices.size() : boolParameter!=nullptr ? 2 : discreteSteps);
     valueBox.setBinaryToggle(boolParameter != nullptr);
+    valueBox.setIntegerParameter(dynamic_cast<juce::AudioParameterInt*>(parameter) != nullptr);
     repaint();
 }
 

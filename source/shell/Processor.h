@@ -152,6 +152,8 @@ public:
     static constexpr const char* lvlsLoudnessVisibleParameterId = "lvls/loudness/visible";
     static constexpr const char* lvlsMetricsVisibleParameterId = "lvls/metrics/visible";
     static constexpr const char* lvlsPeakModeParameterId = "lvls/peak-rms/mode";
+    static constexpr const char* lvlsStereoInputParameterId = "lvls/loudness/stereo-input";
+    static constexpr const char* lvlsLoudnessChannelParameterId = "lvls/loudness/channel";
     static constexpr const char* lvlsMidSideModeParameterId = "lvls/peak-rms/ms-mode";
     static constexpr const char* crossoverCountParameterId = "scop/cross-count";
     static constexpr const char* editorWidthStateKey = "ana.editor.width";
@@ -231,21 +233,9 @@ public:
     void clearCorrProcessor() noexcept { corrProcessor.requestClear(); }
     ana::lvls::LvlsProcessor& getLvlsProcessor() noexcept { return lvlsProcessor; }
     const ana::lvls::LvlsProcessor& getLvlsProcessor() const noexcept { return lvlsProcessor; }
-    void clearLvlsProcessor(int section = -1) noexcept
-    {
-        if (section < 0 || section == 0) lvlsProcessor.requestClear();
-        if (section < 0 || section == 1) lvlsLoudnessProcessor.requestClear();
-        if (section < 0 || section == 2) lvlsMetricsProcessor.requestClear();
-    }
-    void setLvlsFrozen(bool frozen) noexcept
-    {
-        lvlsProcessor.setFrozen(frozen);
-        lvlsLoudnessProcessor.setFrozen(frozen);
-        lvlsMetricsProcessor.setFrozen(frozen);
-    }
+    void clearLvlsProcessor() noexcept { lvlsProcessor.requestClear(); }
+    void setLvlsFrozen(bool frozen) noexcept { lvlsProcessor.setFrozen(frozen); }
     ana::MultibandScop& getMultibandScop() noexcept { return multibandScop; }
-    ana::lvls::LvlsProcessor& getLvlsLoudnessProcessor() noexcept { return lvlsLoudnessProcessor; }
-    ana::lvls::LvlsProcessor& getLvlsMetricsProcessor() noexcept { return lvlsMetricsProcessor; }
     OscSettings getOscSettings() const;
     bool setOscSettings(const OscSettings&);
     bool isOscInputPortBusy() const;
@@ -340,8 +330,6 @@ private:
     ana::corr::CorrProcessor corrProcessor;
     ana::lvls::LvlsProcessor lvlsProcessor;
     ana::MultibandScop multibandScop;
-    ana::lvls::LvlsProcessor lvlsLoudnessProcessor;
-    ana::lvls::LvlsProcessor lvlsMetricsProcessor;
     std::unique_ptr<OscController> oscController;
     std::unique_ptr<HostSlots> hostSlots;
     std::array<int,3> offlineControlIndices {} ;

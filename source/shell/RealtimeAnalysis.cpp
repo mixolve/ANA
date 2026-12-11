@@ -10,8 +10,6 @@ void PluginProcessor::prepareToPlay(const double sampleRate, const int samplesPe
     specProcessor.prepare(sampleRate);
     corrProcessor.prepare(sampleRate);
     lvlsProcessor.prepare(sampleRate, samplesPerBlock);
-    lvlsLoudnessProcessor.prepare(sampleRate, samplesPerBlock);
-    lvlsMetricsProcessor.prepare(sampleRate, samplesPerBlock);
     prepareToPlayForARA(sampleRate, samplesPerBlock, getMainBusNumOutputChannels(), getProcessingPrecision());
     processingOffline = isOfflineMode();
     hostWasPlaying = false;
@@ -24,8 +22,6 @@ void PluginProcessor::resetRealtimeAnalysis()
     specProcessor.reset();
     corrProcessor.reset();
     lvlsProcessor.reset();
-    lvlsLoudnessProcessor.reset();
-    lvlsMetricsProcessor.reset();
     hostWasPlaying = false;
     hostTransportState.store(-1, std::memory_order_relaxed);
 }
@@ -171,15 +167,8 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
 
         case ana::AnalyzerPage::lvls:
         {
-            if (chunkTransportStarted)
-            {
-                if (isParameterEnabled(lvlsClearOnPlayParameterId))
-                {
-                    lvlsProcessor.requestClear();
-                    lvlsLoudnessProcessor.requestClear();
-                    lvlsMetricsProcessor.requestClear();
-                }
-            }
+            if (chunkTransportStarted && isParameterEnabled(lvlsClearOnPlayParameterId))
+                lvlsProcessor.requestClear();
             const auto* rmsWindow = getRawParameterValue(lvlsRmsWindowMsParameterId);
             const auto* peakHoldTime = getRawParameterValue(lvlsPeakHoldMsParameterId);
             const auto hold = hostTransportStateAvailable && ! hostIsPlaying;
@@ -190,14 +179,7 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 selectedRmsWindowMs,
                 peakHoldTime != nullptr ? peakHoldTime->load(std::memory_order_relaxed)
                                         : ana::lvls::defaultPeakHoldMilliseconds,
-                hold, { isParameterEnabled(lvlsPeakRmsVisibleParameterId), false, false });
-            lvlsLoudnessProcessor.processBlock(analysisBuffer,
-                ana::lvls::defaultRmsWindowMilliseconds, ana::lvls::defaultPeakHoldMilliseconds,
-                hold, { false, isParameterEnabled(lvlsLoudnessVisibleParameterId), false });
-            const auto metricsVisible = isParameterEnabled(lvlsMetricsVisibleParameterId);
-            lvlsMetricsProcessor.processBlock(analysisBuffer,
-                selectedRmsWindowMs, ana::lvls::defaultPeakHoldMilliseconds,
-                hold, { metricsVisible, false, metricsVisible });
+                hold);
             break;
         }
 

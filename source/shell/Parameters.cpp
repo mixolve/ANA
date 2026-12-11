@@ -630,5 +630,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
         juce::StringArray { "LEFT", "RIGHT", "MID", "SIDE", "LR", "MS", "ST" },
         static_cast<int>(ana::scop::defaultChannelMode),
         juce::AudioParameterChoiceAttributes().withAutomatable(false).withMeta(true)));
+    result.add(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID { lvlsLoudnessChannelParameterId, 1 },
+        ana::submodules::parameterName(lvlsLoudnessChannelParameterId),
+        juce::StringArray { "ST", "M", "S" }, 0,
+        juce::AudioParameterChoiceAttributes().withAutomatable(false).withMeta(true)));
+    result.add(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID { lvlsStereoInputParameterId, 1 },
+        ana::submodules::parameterName(lvlsStereoInputParameterId),
+        juce::StringArray { "LR", "L", "R" }, 0,
+        juce::AudioParameterChoiceAttributes().withAutomatable(false).withMeta(true)));
     return result;
 }

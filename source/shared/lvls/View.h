@@ -28,6 +28,7 @@ private:
     void refreshPersistentViewState();
     void setPersistentParameter(const char* parameterId, float value);
     void layoutPeakModeButtons();
+    juce::Rectangle<int> loudnessHeaderBounds(juce::Rectangle<int> part) const;
     std::array<bool, 3> getVisibleParts() const noexcept;
     static std::array<int, 3> getMinimumPartWidths(int leftOverlayWidth) noexcept;
     std::array<juce::Rectangle<int>, 3> getPartBounds() const noexcept;
@@ -46,12 +47,10 @@ private:
     float integratedMaximumLufs = ana::lvls::LvlsProcessor::minimumDecibels;
     float loudnessRange = 0.0f;
     // Numerical readouts hold a snapshot; the meters above remain live.
-    ana::lvls::LvlsProcessor::Values readoutPeakValues;
+    ana::lvls::LvlsProcessor::Values readoutValues;
     ana::lvls::LvlsProcessor::Values readoutLoudnessValues;
-    ana::lvls::LvlsProcessor::Values readoutMetricsValues;
     std::array<float, 4> pendingPeakReadoutGains {};
-    std::array<float, 4> pendingMetricsReadoutGains {};
-    std::array<uint64_t, 3> lastReadoutResetEpochs {};
+    uint64_t lastReadoutResetEpoch = 0;
     uint32_t readoutWindowStartMs = 0;
     int lastReadoutIntervalMs = -1;
     bool readoutWindowStarted = false;
@@ -68,6 +67,11 @@ private:
     ControlButton peakModeButton { peakCaption };
     ControlButton rmsModeButton { rmsCaption };
     ControlButton peakChannelModeButton { msCaption };
+    ControlButton loudnessChannelButton { "ST" };
+    ControlButton stereoInputButton { "LR" };
+    int stereoInput = 0;
+    int loudnessChannel = 0;
+    int displayedLoudnessChannel = -1;
     bool showPeakLvls = true;
     bool showMidSideLvls = false;
 };

@@ -84,7 +84,8 @@ void LvlsProcessor::prepare(const double newSampleRate, const int maximumBlockSa
     const auto maximumRmsWindowSamples = static_cast<size_t>(std::ceil(sampleRate * 3.0));
     for (auto& history : rmsPowerHistory)
         history.assign(maximumRmsWindowSamples, 0.0f);
-    loudnessPowerHistory.assign(maximumRmsWindowSamples, 0.0f);
+    for (auto& meter : loudness)
+        meter.loudnessPowerHistory.resize(maximumRmsWindowSamples);
     positiveHalfWavePowerHistory.assign(maximumRmsWindowSamples, 0.0);
     negativeHalfWavePowerHistory.assign(maximumRmsWindowSamples, 0.0);
     momentaryWindowSamples = static_cast<size_t>(std::max(1.0, std::round(sampleRate * 0.4)));
@@ -98,6 +99,22 @@ void LvlsProcessor::prepare(const double newSampleRate, const int maximumBlockSa
     truePeakOversampler->initProcessing(truePeakMaximumInputBlockSamples);
     configureKWeighting();
     reset();
+}
+
+void LvlsProcessor::Loudness::reset() noexcept
+{
+    publishedMomentaryLufs.store(LvlsProcessor::minimumDecibels, std::memory_order_relaxed);
+    publishedShortTermLufs.store(LvlsProcessor::minimumDecibels, std::memory_order_relaxed);
+    publishedIntegratedLufs.store(LvlsProcessor::minimumDecibels, std::memory_order_relaxed);
+    publishedMomentaryMaximumLufs.store(LvlsProcessor::minimumDecibels, std::memory_order_relaxed);
+    publishedShortTermMaximumLufs.store(LvlsProcessor::minimumDecibels, std::memory_order_relaxed);
+    publishedIntegratedMaximumLufs.store(LvlsProcessor::minimumDecibels, std::memory_order_relaxed);
+    momentaryPowerSum = 0.0;
+    shortTermPowerSum = 0.0;
+    momentaryLufsPower = 0.0f;
+    shortTermLufsPower = 0.0f;
+    integratedLoudnessEnergies.fill(0.0);
+    integratedLoudnessCounts.fill(0);
 }
 
 void LvlsProcessor::reset() noexcept
@@ -130,17 +147,12 @@ void LvlsProcessor::reset() noexcept
         value.store(LvlsProcessor::minimumDecibels, std::memory_order_relaxed);
     for (auto& value : publishedRmsMaximumDecibels)
         value.store(LvlsProcessor::minimumDecibels, std::memory_order_relaxed);
-    publishedMomentaryLufs.store(LvlsProcessor::minimumDecibels, std::memory_order_relaxed);
-    publishedShortTermLufs.store(LvlsProcessor::minimumDecibels, std::memory_order_relaxed);
-    publishedIntegratedLufs.store(LvlsProcessor::minimumDecibels, std::memory_order_relaxed);
-    publishedMomentaryMaximumLufs.store(LvlsProcessor::minimumDecibels, std::memory_order_relaxed);
-    publishedShortTermMaximumLufs.store(LvlsProcessor::minimumDecibels, std::memory_order_relaxed);
-    publishedIntegratedMaximumLufs.store(LvlsProcessor::minimumDecibels, std::memory_order_relaxed);
     publishedLoudnessRange.store(0.0f, std::memory_order_relaxed);
     for (auto& history : rmsPowerHistory)
         std::fill(history.begin(), history.end(), 0.0f);
     rmsPowerSums.fill(0.0);
-    std::fill(loudnessPowerHistory.begin(), loudnessPowerHistory.end(), 0.0f);
+    for (auto& meter : loudness)
+        meter.reset();
     for (auto& gain : readoutPeakGains)
         gain.store(0.0f, std::memory_order_relaxed);
     peakGains.fill(0.0f);
@@ -149,12 +161,6 @@ void LvlsProcessor::reset() noexcept
     rmsPowerWriteCount = 0;
     rmsWindowSamples = 1;
     loudnessPowerWriteCount = 0;
-    momentaryPowerSum = 0.0;
-    shortTermPowerSum = 0.0;
-    momentaryLufsPower = 0.0f;
-    shortTermLufsPower = 0.0f;
-    integratedLoudnessEnergies.fill(0.0);
-    integratedLoudnessCounts.fill(0);
     loudnessRangeEnergies.fill(0.0);
     loudnessRangeCounts.fill(0);
     integratedFrameWriteCount = 0;
@@ -195,6 +201,7 @@ void LvlsProcessor::processBlock(const juce::AudioBuffer<float>& buffer,
         || buffer.getNumSamples() <= 0 || buffer.getNumChannels() <= 0)
         return;
 
+    const auto meters = std::span(loudness).first(options.metrics ? loudness.size() : displayChannelCount);
     const auto processLoudnessSignal = options.loudness || options.metrics;
     const auto processRmsSignal = options.peakRms || options.metrics || options.wholeDuration;
     if (! processRmsSignal && ! processLoudnessSignal)
@@ -272,7 +279,6 @@ void LvlsProcessor::processBlock(const juce::AudioBuffer<float>& buffer,
 
     for (int sample = 0; sample < sampleCount; ++sample)
     {
-        auto weightedSampleEnergy = 0.0;
         const auto left = buffer.getSample(0, sample);
         const auto right = channelCount > 1 ? buffer.getSample(1, sample) : left;
         const std::array<float, 4> lvlsSamples {
@@ -321,41 +327,66 @@ void LvlsProcessor::processBlock(const juce::AudioBuffer<float>& buffer,
         }
         if (processLoudnessSignal)
         {
-            for (int channel = 0; channel < channelCount; ++channel)
+            const auto weight = [this](size_t index, float input)
             {
-                const auto input = lvlsSamples[static_cast<size_t>(channel)];
-                const auto weighted = highPasses[static_cast<size_t>(channel)].process(
-                    highShelves[static_cast<size_t>(channel)].process(input));
-                weightedSampleEnergy += static_cast<double>(weighted) * static_cast<double>(weighted);
-            }
-
-            const auto loudnessHistorySize = loudnessPowerHistory.size();
+                return static_cast<double>(highPasses[index].process(highShelves[index].process(input)));
+            };
+            const auto weightedLeft = weight(0, left);
+            const auto weightedRight = channelCount > 1 ? weight(1, right) : weightedLeft;
+            const auto channelEnergy = [&](size_t index)
+            {
+                if (index == 0)
+                    return weightedLeft * weightedLeft + (channelCount > 1 ? weightedRight * weightedRight : 0.0);
+                if (index == 3) return weightedLeft * weightedLeft;
+                if (index == 4) return weightedRight * weightedRight;
+                if (index >= displayChannelCount)
+                {
+                    // Split before K-weighting. Each polarity has its own stereo filter state.
+                    const bool positive = index == displayChannelCount;
+                    const auto filterIndex = positive ? size_t{2} : size_t{4};
+                    const auto hwLeft = weight(filterIndex, positive ? std::max(left, 0.0f) : std::min(left, 0.0f));
+                    const auto hwRight = channelCount > 1
+                        ? weight(filterIndex + 1, positive ? std::max(right, 0.0f) : std::min(right, 0.0f))
+                        : 0.0;
+                    return hwLeft * hwLeft + hwRight * hwRight;
+                }
+                const auto signal = midSideCompensationGain * (index == 1 ? weightedLeft + weightedRight
+                                                                         : weightedLeft - weightedRight);
+                return signal * signal;
+            };
+            const auto loudnessHistorySize = loudness.front().loudnessPowerHistory.size();
             const auto loudnessHistoryIndex = loudnessPowerWriteCount % loudnessHistorySize;
             const auto expiredMomentaryIndex = (loudnessPowerWriteCount + loudnessHistorySize
                 - momentaryWindowSamples) % loudnessHistorySize;
             const auto expiredShortTermIndex = (loudnessPowerWriteCount + loudnessHistorySize
                 - shortTermWindowSamples) % loudnessHistorySize;
-            const auto expiredMomentaryPower = loudnessPowerWriteCount >= momentaryWindowSamples
-                ? loudnessPowerHistory[expiredMomentaryIndex] : 0.0f;
-            const auto expiredShortTermPower = loudnessPowerWriteCount >= shortTermWindowSamples
-                ? loudnessPowerHistory[expiredShortTermIndex] : 0.0f;
-            loudnessPowerHistory[loudnessHistoryIndex] = static_cast<float>(weightedSampleEnergy);
-            momentaryPowerSum += weightedSampleEnergy - static_cast<double>(expiredMomentaryPower);
-            shortTermPowerSum += weightedSampleEnergy - static_cast<double>(expiredShortTermPower);
+            for (size_t index = 0; index < meters.size(); ++index)
+            {
+                auto& meter = meters[index];
+                const auto energy = channelEnergy(index);
+                auto& history = meter.loudnessPowerHistory;
+                const auto expiredMomentary = loudnessPowerWriteCount >= momentaryWindowSamples
+                    ? history[expiredMomentaryIndex] : 0.0f;
+                const auto expiredShortTerm = loudnessPowerWriteCount >= shortTermWindowSamples
+                    ? history[expiredShortTermIndex] : 0.0f;
+                history[loudnessHistoryIndex] = static_cast<float>(energy);
+                meter.momentaryPowerSum += energy - expiredMomentary;
+                meter.shortTermPowerSum += energy - expiredShortTerm;
+            }
             ++loudnessPowerWriteCount;
 
             ++pendingLoudnessFrameSamples;
             if (pendingLoudnessFrameSamples >= loudnessFrameSampleCount)
             {
-                updateRollingLoudnessPowers();
-                publishLoudnessFrame(options.loudness, options.metrics);
+                updateRollingLoudnessPowers(meters);
+                publishLoudnessFrame(meters, options.metrics);
             }
         }
         if (processRmsSignal)
             ++rmsPowerWriteCount;
     }
     if (processLoudnessSignal)
-        updateRollingLoudnessPowers();
+        updateRollingLoudnessPowers(meters);
 
     if (options.peakRms)
     {
@@ -437,33 +468,37 @@ void LvlsProcessor::processBlock(const juce::AudioBuffer<float>& buffer,
             std::memory_order_release);
     }
     if (options.loudness)
-    {
-        const auto momentaryLufs = lufsFromPower(momentaryLufsPower);
-        const auto shortTermLufs = lufsFromPower(shortTermLufsPower);
-        const auto integratedLufs = getIntegratedLufs();
-        publishedMomentaryLufs.store(momentaryLufs, std::memory_order_release);
-        publishedShortTermLufs.store(shortTermLufs, std::memory_order_release);
-        publishedIntegratedLufs.store(integratedLufs, std::memory_order_release);
-        if (loudnessPowerWriteCount >= momentaryWindowSamples)
-            publishedMomentaryMaximumLufs.store(std::max(
-                momentaryLufs, publishedMomentaryMaximumLufs.load(std::memory_order_relaxed)),
-                std::memory_order_release);
-        if (loudnessPowerWriteCount >= shortTermWindowSamples)
-            publishedShortTermMaximumLufs.store(std::max(
-                shortTermLufs, publishedShortTermMaximumLufs.load(std::memory_order_relaxed)),
-                std::memory_order_release);
-        if (integratedLufs > LvlsProcessor::minimumDecibels)
-            publishedIntegratedMaximumLufs.store(std::max(
-                integratedLufs, publishedIntegratedMaximumLufs.load(std::memory_order_relaxed)),
-                std::memory_order_release);
-    }
+        for (auto& meter : meters)
+            meter.publish(loudnessPowerWriteCount >= momentaryWindowSamples,
+                          loudnessPowerWriteCount >= shortTermWindowSamples);
     if (options.metrics)
         publishedLoudnessRange.store(getLoudnessRange(), std::memory_order_release);
 
     revision.fetch_add(1, std::memory_order_release);
 }
 
-LvlsProcessor::Values LvlsProcessor::getValues() const noexcept
+void LvlsProcessor::Loudness::publish(bool momentaryReady, bool shortTermReady) noexcept
+{
+    const auto momentaryLufs = lufsFromPower(momentaryLufsPower);
+    const auto shortTermLufs = lufsFromPower(shortTermLufsPower);
+    const auto integratedLufs = publishedIntegratedLufs.load(std::memory_order_relaxed);
+    publishedMomentaryLufs.store(momentaryLufs, std::memory_order_release);
+    publishedShortTermLufs.store(shortTermLufs, std::memory_order_release);
+    if (momentaryReady)
+        publishedMomentaryMaximumLufs.store(std::max(
+            momentaryLufs, publishedMomentaryMaximumLufs.load(std::memory_order_relaxed)),
+            std::memory_order_release);
+    if (shortTermReady)
+        publishedShortTermMaximumLufs.store(std::max(
+            shortTermLufs, publishedShortTermMaximumLufs.load(std::memory_order_relaxed)),
+            std::memory_order_release);
+    if (integratedLufs > LvlsProcessor::minimumDecibels)
+        publishedIntegratedMaximumLufs.store(std::max(
+            integratedLufs, publishedIntegratedMaximumLufs.load(std::memory_order_relaxed)),
+            std::memory_order_release);
+}
+
+LvlsProcessor::Values LvlsProcessor::getValues(size_t loudnessChannel) const noexcept
 {
     Values values;
     if (clearRequested.load(std::memory_order_acquire))
@@ -479,12 +514,20 @@ LvlsProcessor::Values LvlsProcessor::getValues() const noexcept
     }
     values.positiveHalfWavePercent = publishedPositiveHalfWavePercent.load(std::memory_order_acquire);
     values.halfWaveRmsDifference = publishedHalfWaveRmsDifference.load(std::memory_order_acquire);
-    values.momentaryLufs = publishedMomentaryLufs.load(std::memory_order_acquire);
-    values.shortTermLufs = publishedShortTermLufs.load(std::memory_order_acquire);
-    values.integratedLufs = publishedIntegratedLufs.load(std::memory_order_acquire);
-    values.momentaryMaximumLufs = publishedMomentaryMaximumLufs.load(std::memory_order_acquire);
-    values.shortTermMaximumLufs = publishedShortTermMaximumLufs.load(std::memory_order_acquire);
-    values.integratedMaximumLufs = publishedIntegratedMaximumLufs.load(std::memory_order_acquire);
+    const auto& meter = loudness[loudnessChannel < loudness.size() ? loudnessChannel : 0];
+    values.momentaryLufs = meter.publishedMomentaryLufs.load(std::memory_order_acquire);
+    values.shortTermLufs = meter.publishedShortTermLufs.load(std::memory_order_acquire);
+    values.integratedLufs = meter.publishedIntegratedLufs.load(std::memory_order_acquire);
+    values.momentaryMaximumLufs = meter.publishedMomentaryMaximumLufs.load(std::memory_order_acquire);
+    values.shortTermMaximumLufs = meter.publishedShortTermMaximumLufs.load(std::memory_order_acquire);
+    values.integratedMaximumLufs = meter.publishedIntegratedMaximumLufs.load(std::memory_order_acquire);
+    const auto integrated = [this](size_t index)
+    {
+        return loudness[index].publishedIntegratedLufs.load(std::memory_order_acquire);
+    };
+    values.integratedLR = { integrated(3), integrated(4) };
+    values.integratedMS = { integrated(1), integrated(2) };
+    values.integratedHW = { integrated(5), integrated(6) };
     values.loudnessRange = publishedLoudnessRange.load(std::memory_order_acquire);
     return values;
 }
@@ -515,32 +558,39 @@ void LvlsProcessor::configureKWeighting() noexcept
         configureHighPass(filter, sampleRate, 38.13547087602444, 0.5003270373238773);
 }
 
-void LvlsProcessor::updateRollingLoudnessPowers() noexcept
+void LvlsProcessor::updateRollingLoudnessPowers(std::span<Loudness> meters) noexcept
 {
-    momentaryLufsPower = loudnessPowerWriteCount >= momentaryWindowSamples
-        ? static_cast<float>(momentaryPowerSum / static_cast<double>(momentaryWindowSamples))
-        : 0.0f;
-    shortTermLufsPower = loudnessPowerWriteCount >= shortTermWindowSamples
-        ? static_cast<float>(shortTermPowerSum / static_cast<double>(shortTermWindowSamples))
-        : 0.0f;
+    for (auto& meter : meters)
+    {
+        meter.momentaryLufsPower = loudnessPowerWriteCount >= momentaryWindowSamples
+            ? static_cast<float>(meter.momentaryPowerSum / static_cast<double>(momentaryWindowSamples))
+            : 0.0f;
+        meter.shortTermLufsPower = loudnessPowerWriteCount >= shortTermWindowSamples
+            ? static_cast<float>(meter.shortTermPowerSum / static_cast<double>(shortTermWindowSamples))
+            : 0.0f;
+    }
 }
 
-void LvlsProcessor::publishLoudnessFrame(const bool includeLoudness,
-                                               const bool includeMetrics) noexcept
+void LvlsProcessor::publishLoudnessFrame(std::span<Loudness> meters, bool includeMetrics) noexcept
 {
     if (pendingLoudnessFrameSamples == 0)
         return;
 
     ++integratedFrameWriteCount;
-    if ((includeLoudness || includeMetrics) && loudnessPowerWriteCount >= momentaryWindowSamples)
-        addLoudnessBlock(momentaryLufsPower,
-                         integratedLoudnessEnergies,
-                         integratedLoudnessCounts);
+    if (loudnessPowerWriteCount >= momentaryWindowSamples)
+    {
+        for (auto& meter : meters)
+        {
+            addLoudnessBlock(meter.momentaryLufsPower, meter.integratedLoudnessEnergies,
+                             meter.integratedLoudnessCounts);
+            meter.publishedIntegratedLufs.store(meter.getIntegratedLufs(), std::memory_order_release);
+        }
+    }
 
     if (loudnessPowerWriteCount >= shortTermWindowSamples)
     {
         if (includeMetrics && integratedFrameWriteCount % loudnessRangeFrameStride == 0)
-            addLoudnessBlock(shortTermLufsPower,
+            addLoudnessBlock(loudness.front().shortTermLufsPower,
                              loudnessRangeEnergies,
                              loudnessRangeCounts);
     }
@@ -552,17 +602,17 @@ void LvlsProcessor::addLoudnessBlock(
     std::array<double, loudnessHistogramBinCount>& energies,
     std::array<uint64_t, loudnessHistogramBinCount>& counts) noexcept
 {
-    const auto loudness = lufsFromPower(power);
-    if (loudness < absoluteLoudnessGate)
+    const auto blockLufs = lufsFromPower(power);
+    if (blockLufs < absoluteLoudnessGate)
         return;
 
     const auto index = juce::jlimit(0, static_cast<int>(loudnessHistogramBinCount) - 1,
-        juce::roundToInt((loudness - loudnessHistogramLow) / loudnessHistogramStep));
+        juce::roundToInt((blockLufs - loudnessHistogramLow) / loudnessHistogramStep));
     energies[static_cast<size_t>(index)] += power;
     ++counts[static_cast<size_t>(index)];
 }
 
-float LvlsProcessor::getIntegratedLufs() const noexcept
+float LvlsProcessor::Loudness::getIntegratedLufs() const noexcept
 {
     auto energy = 0.0;
     uint64_t count = 0;

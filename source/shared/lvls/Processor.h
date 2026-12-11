@@ -10,6 +10,7 @@
 #include <atomic>
 #include <memory>
 #include <vector>
+#include <span>
 
 namespace ana::lvls
 {
@@ -51,6 +52,9 @@ public:
         float shortTermMaximumLufs = minimumDecibels;
         float integratedMaximumLufs = minimumDecibels;
         float loudnessRange = 0.0f;
+        std::array<float, 2> integratedLR { minimumDecibels, minimumDecibels };
+        std::array<float, 2> integratedMS { minimumDecibels, minimumDecibels };
+        std::array<float, 2> integratedHW { minimumDecibels, minimumDecibels };
     };
 
     static constexpr size_t loudnessHistogramBinCount = 941;
@@ -66,7 +70,11 @@ public:
                       float peakHoldMilliseconds = defaultPeakHoldMilliseconds,
                       bool holdOnTransportStop = false,
                       ProcessingOptions options = {}) noexcept;
-    Values getValues() const noexcept;
+    static constexpr int meterIndex(int mode, int stereoInput) noexcept
+    {
+        return mode == 0 && stereoInput != 0 ? stereoInput + 2 : mode;
+    }
+    Values getValues(size_t loudnessChannel = 0) const noexcept;
     // Atomically consume the highest true peaks received since the previous
     // readout poll. Meter ballistics are deliberately not involved.
     std::array<float, 4> consumeReadoutPeakGains() noexcept;
@@ -89,16 +97,37 @@ public:
 
 private:
     void configureKWeighting() noexcept;
-    void updateRollingLoudnessPowers() noexcept;
-    void publishLoudnessFrame(bool includeLoudness, bool includeMetrics) noexcept;
+    struct Loudness;
+    void updateRollingLoudnessPowers(std::span<Loudness> meters) noexcept;
+    void publishLoudnessFrame(std::span<Loudness> meters, bool includeMetrics) noexcept;
     void addLoudnessBlock(float power,
                           std::array<double, loudnessHistogramBinCount>& energies,
                           std::array<uint64_t, loudnessHistogramBinCount>& counts) noexcept;
-    float getIntegratedLufs() const noexcept;
+    struct Loudness
+    {
+        void reset() noexcept;
+        void publish(bool momentaryReady, bool shortTermReady) noexcept;
+        float getIntegratedLufs() const noexcept;
+        std::atomic<float> publishedMomentaryLufs { minimumDecibels };
+        std::atomic<float> publishedShortTermLufs { minimumDecibels };
+        std::atomic<float> publishedIntegratedLufs { minimumDecibels };
+        std::atomic<float> publishedMomentaryMaximumLufs { minimumDecibels };
+        std::atomic<float> publishedShortTermMaximumLufs { minimumDecibels };
+        std::atomic<float> publishedIntegratedMaximumLufs { minimumDecibels };
+        std::vector<float> loudnessPowerHistory;
+        double momentaryPowerSum = 0.0;
+        double shortTermPowerSum = 0.0;
+        float momentaryLufsPower = 0.0f;
+        float shortTermLufsPower = 0.0f;
+        std::array<double, loudnessHistogramBinCount> integratedLoudnessEnergies {};
+        std::array<uint64_t, loudnessHistogramBinCount> integratedLoudnessCounts {};
+    };
+    static constexpr size_t displayChannelCount = 5;
+    std::array<Loudness, displayChannelCount + 2> loudness; // ST, M, S, L, R, HW+, HW-
     float getLoudnessRange() const noexcept;
 
-    std::array<Biquad, 2> highShelves;
-    std::array<Biquad, 2> highPasses;
+    std::array<Biquad, 6> highShelves;
+    std::array<Biquad, 6> highPasses;
     std::unique_ptr<juce::dsp::Oversampling<float>> truePeakOversampler;
     size_t truePeakMaximumInputBlockSamples = 1;
     std::array<std::atomic<float>, 4> publishedPeakDecibels {
@@ -127,12 +156,6 @@ private:
     };
     std::atomic<float> publishedPositiveHalfWavePercent { -1.0f };
     std::atomic<float> publishedHalfWaveRmsDifference { 0.0f };
-    std::atomic<float> publishedMomentaryLufs { minimumDecibels };
-    std::atomic<float> publishedShortTermLufs { minimumDecibels };
-    std::atomic<float> publishedIntegratedLufs { minimumDecibels };
-    std::atomic<float> publishedMomentaryMaximumLufs { minimumDecibels };
-    std::atomic<float> publishedShortTermMaximumLufs { minimumDecibels };
-    std::atomic<float> publishedIntegratedMaximumLufs { minimumDecibels };
     std::atomic<float> publishedLoudnessRange { 0.0f };
     std::array<std::atomic<float>, 4> readoutPeakGains {
         std::atomic<float> { 0.0f }, std::atomic<float> { 0.0f },
@@ -144,7 +167,6 @@ private:
     std::atomic<bool> frozen { false };
     double sampleRate = 0.0;
     std::array<std::vector<float>, 4> rmsPowerHistory;
-    std::vector<float> loudnessPowerHistory;
     std::vector<double> positiveHalfWavePowerHistory;
     std::vector<double> negativeHalfWavePowerHistory;
     double positiveHalfWavePowerSum = 0.0;
@@ -162,12 +184,6 @@ private:
     size_t loudnessPowerWriteCount = 0;
     size_t momentaryWindowSamples = 1;
     size_t shortTermWindowSamples = 1;
-    double momentaryPowerSum = 0.0;
-    double shortTermPowerSum = 0.0;
-    float momentaryLufsPower = 0.0f;
-    float shortTermLufsPower = 0.0f;
-    std::array<double, loudnessHistogramBinCount> integratedLoudnessEnergies {};
-    std::array<uint64_t, loudnessHistogramBinCount> integratedLoudnessCounts {};
     std::array<double, loudnessHistogramBinCount> loudnessRangeEnergies {};
     std::array<uint64_t, loudnessHistogramBinCount> loudnessRangeCounts {};
     size_t integratedFrameWriteCount = 0;
