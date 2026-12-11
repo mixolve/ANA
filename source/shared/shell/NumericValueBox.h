@@ -57,8 +57,29 @@ public:
         copy->setNumericControlEnabled(numeric); copy->displayTextProvider=displayTextProvider;
         copy->onClick=onClick; copy->onChoiceClicked=onChoiceClicked;
         copy->onDiscreteEdited=onDiscreteEdited; copy->onResetRequested=onResetRequested;
+        copy->setDisplayValueOverride(displayValueOverride);
+        if (footerToggle != nullptr)
+            copy->setInlineFooterToggle(footerToggle->label, footerToggle->isOn, footerToggle->onToggle);
         return copy;
     }
+    // Optional compact switch inside the square footer. Shares space with SL.
+    void setInlineFooterToggle(juce::String label, std::function<bool()> isOn,
+                               std::function<void()> onToggle)
+    {
+        if (footerToggle == nullptr)
+        {
+            footerToggle = std::make_unique<InlineFooterToggle>();
+            addAndMakeVisible(*footerToggle);
+        }
+        footerToggle->label = std::move(label);
+        footerToggle->isOn = std::move(isOn);
+        footerToggle->onToggle = std::move(onToggle);
+        squareFooterVisible = true;
+        resized();
+    }
+    void setDisplayValueOverride(std::function<std::optional<double>()> overrideValue)
+    { displayValueOverride = std::move(overrideValue); repaint(); }
+    void refreshInlineFooter() { if (footerToggle != nullptr) footerToggle->repaint(); repaint(); }
     void setSlotIndicatorVisible(bool visible) { bottomSlotVisible=visible; resized(); repaint(); }
     void setSquareFooterVisible(bool visible) { squareFooterVisible = visible; resized(); repaint(); }
     // AVA-style viewport control: always show its caption instead of the 00-99
@@ -168,6 +189,19 @@ public:
     void resized() override
     {
         slotIndicator.layout(getLocalBounds(),isSquare() && bottomSlotVisible);
+        if (footerToggle != nullptr)
+        {
+            auto footer = ana::ui::square::footerBounds(getLocalBounds());
+            if (bottomSlotVisible)
+            {
+                const int switchWidth = (footer.getWidth() - 1) / 2;
+                footerToggle->setBounds(footer.removeFromLeft(switchWidth));
+                slotIndicator.setBounds(footer.withTrimmedLeft(1));
+            }
+            else
+                footerToggle->setBounds(footer);
+            footerToggle->toFront(false);
+        }
         if(editor)
         {
             // SlotIndicator::layout raises SL on every resize. The modal text
@@ -485,6 +519,50 @@ private:
         return range.interval > 0.0 && range.end > range.start
             && range.end - range.start <= range.interval * (1.0 + 1.0e-6);
     }
+    // Compact switch with the same states and font as the existing SL footer.
+    struct InlineFooterToggle final : public juce::Component
+    {
+        juce::String label;
+        std::function<bool()> isOn;
+        std::function<void()> onToggle;
+        ana::ui::square::Hover hover { *this };
+        bool pressed = false;
+        InlineFooterToggle()
+        {
+            setWantsKeyboardFocus(false);
+            setMouseClickGrabsKeyboardFocus(false);
+        }
+        void paint(juce::Graphics& g) override
+        {
+            const bool active = isOn && isOn();
+            const bool hovered = hover.ready();
+            g.fillAll(pressed ? ana::ui::white : hovered ? ana::ui::square::panelBackground
+                         : active ? ana::ui::white : ana::ui::light);
+            ana::ui::square::drawEmbeddedButtonText(g, label, getLocalBounds(),
+                hovered && !pressed ? ana::ui::white : ana::ui::background, true);
+        }
+        void mouseDown(const juce::MouseEvent& event) override
+        {
+            pressed = event.mods.isLeftButtonDown() && !event.mods.isAnyModifierKeyDown();
+            repaint();
+        }
+        void mouseUp(const juce::MouseEvent& event) override
+        {
+            const bool click = pressed && !event.mouseWasDraggedSinceMouseDown()
+                               && getLocalBounds().contains(event.getPosition());
+            pressed = false;
+            if (click && onToggle) onToggle();
+            repaint();
+        }
+        void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override
+        {
+            if (auto* viewport = findParentComponentOfClass<juce::Viewport>())
+                viewport->mouseWheelMove(event.getEventRelativeTo(viewport), wheel);
+            else juce::Component::mouseWheelMove(event, wheel);
+        }
+    };
+    std::unique_ptr<InlineFooterToggle> footerToggle;
+    std::function<std::optional<double>()> displayValueOverride;
     SlotIndicator slotIndicator;
     bool bottomSlotVisible=true;
     bool squareFooterVisible=false;
@@ -511,9 +589,11 @@ private:
     void paintSquare(juce::Graphics& g)
     {
         const auto enabled=interactive && isEnabled();
+        const auto overrideValue = displayValueOverride ? displayValueOverride() : std::optional<double>();
         auto position=squareDrag.active() && squareDrag.wasDragged()
             ? juce::jmin(1.0,squareDrag.visualPosition())
-            : ValueRange::rangePosition(target);
+            : overrideValue ? target.valueToProportionOfLength(*overrideValue)
+                            : ValueRange::rangePosition(target);
         if (pressed && binaryToggle && choiceCount == 2 && !squareDrag.wasDragged())
             position = position < 0.5 ? 1.0 : 0.0;
         // A two-item choice is committed on mouse-up, unlike a boolean toggle:
@@ -568,6 +648,7 @@ private:
                 ? juce::roundToInt(juce::jlimit(0.0, 1.0, previewPosition) * double(choiceCount - 1)) : 0;
             const auto value = previewing
                 ? target.getTextFromValue(target.proportionOfLengthToValue(double(previewChoice) / double(choiceCount - 1)))
+                : overrideValue ? target.getTextFromValue(*overrideValue)
                 : displayTextProvider ? displayTextProvider() : target.getTextFromValue(target.getValue());
             const auto binary = choiceCount == 2 && (value.equalsIgnoreCase("ON") || value.equalsIgnoreCase("OFF"));
             const auto invertShow = choiceCount != 2 && (numeric || choiceCount > 2)

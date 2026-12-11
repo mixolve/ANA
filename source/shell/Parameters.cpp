@@ -640,5 +640,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
         ana::submodules::parameterName(lvlsStereoInputParameterId),
         juce::StringArray { "LR", "L", "R" }, 0,
         juce::AudioParameterChoiceAttributes().withAutomatable(false).withMeta(true)));
+    // Append AOF so existing parameter/automation indices remain stable.
+    result.add(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { specFirstGraphAofParameterId, 1 },
+        ana::submodules::parameterName(specFirstGraphAofParameterId), false,
+        juce::AudioParameterBoolAttributes().withAutomatable(false).withMeta(true)));
     return result;
 }

@@ -28,7 +28,8 @@ ParameterControl::ParameterControl(juce::AudioProcessorValueTreeState& state,
     {
         refreshBinding();
         const auto count=choiceParameter!=nullptr ? choiceParameter->choices.size() : boolParameter!=nullptr ? 2 : discreteSteps;
-        if(!interactionEnabled || count<2) return;
+        if(!interactionEnabled || count<2 || (choiceEnabled && effectiveChoiceOverride
+             && effectiveChoiceOverride().has_value())) return;
         const auto next=(juce::roundToInt(slider.getValue()-slider.getMinimum())+direction+count)%count;
         juce::Slider::ScopedDragNotification gesture(slider);
         slider.setValue(slider.getMinimum()+next,juce::sendNotificationSync);
@@ -118,13 +119,77 @@ juce::StringArray ParameterControl::getChoiceNames() const
 
 int ParameterControl::getSelectedChoiceIndex() const noexcept
 {
-    return choiceParameter != nullptr ? juce::roundToInt(slider.getValue()) : -1;
+    if (choiceParameter == nullptr) return -1;
+    if (effectiveChoiceOverride)
+        if (const auto forced = effectiveChoiceOverride()) return *forced;
+    return juce::roundToInt(slider.getValue());
+}
+
+std::vector<bool> ParameterControl::getEnabledChoices() const
+{
+    std::vector<bool> choices;
+    if (choiceParameter != nullptr && choiceEnabled)
+    {
+        for (int index = 0; index < choiceParameter->choices.size(); ++index)
+            choices.push_back(choiceEnabled(index));
+    }
+    return choices;
+}
+
+void ParameterControl::setEffectiveChoiceOverride(std::function<std::optional<int>()> overrideChoice)
+{
+    effectiveChoiceOverride = std::move(overrideChoice);
+    lastEffectiveChoice.reset();
+    valueBox.setDisplayValueOverride([this]() -> std::optional<double>
+    {
+        if (effectiveChoiceOverride)
+            if (const auto index = effectiveChoiceOverride()) return double(*index);
+        return std::nullopt;
+    });
+    refreshEffectiveDisplay();
+}
+
+void ParameterControl::refreshEffectiveDisplay()
+{
+    // The realtime choice parameter does not change when AOF takes over in
+    // offline mode. Its slider attachment therefore cannot trigger a repaint.
+    const auto displayed = effectiveChoiceOverride ? effectiveChoiceOverride() : std::optional<int>();
+    if (lastEffectiveChoice != displayed)
+    {
+        lastEffectiveChoice = displayed;
+        valueBox.repaint();
+    }
+    if (inlineToggleEnabled)
+    {
+        const bool active = inlineToggleIsOn && inlineToggleIsOn();
+        if (!lastInlineToggleState.has_value() || *lastInlineToggleState != active)
+        {
+            lastInlineToggleState = active;
+            valueBox.refreshInlineFooter();
+        }
+    }
+}
+
+void ParameterControl::setInlineFooterToggle(juce::String label, std::function<bool()> isOn,
+                                              std::function<void()> onToggle)
+{
+    inlineToggleEnabled = true;
+    inlineToggleLabel = std::move(label);
+    inlineToggleIsOn = std::move(isOn);
+    inlineToggleOnClick = std::move(onToggle);
+    lastInlineToggleState.reset();
+    valueBox.setInlineFooterToggle(inlineToggleLabel, inlineToggleIsOn, inlineToggleOnClick);
+    refreshEffectiveDisplay();
 }
 
 void ParameterControl::setSelectedChoiceIndex(const int choiceIndex)
 {
     refreshBinding();
-    if (choiceParameter == nullptr || ! juce::isPositiveAndBelow(choiceIndex, choiceParameter->choices.size()))
+    // A forced offline choice is visual/processing-only: selecting even AVG in
+    // the popup must not overwrite the user's separate realtime MAX choice.
+    if (choiceParameter == nullptr || ! juce::isPositiveAndBelow(choiceIndex, choiceParameter->choices.size())
+        || (effectiveChoiceOverride && effectiveChoiceOverride().has_value())
+        || (choiceEnabled && !choiceEnabled(choiceIndex)))
         return;
 
     slider.setValue(choiceIndex, juce::sendNotificationSync);

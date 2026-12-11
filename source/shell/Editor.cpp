@@ -301,13 +301,14 @@ public:
     void showPopup(const juce::Rectangle<int> anchorBounds,
                    const juce::StringArray& choices,
                    const int selectedIndex,
-                   std::function<void(int)> onSelect)
+                   std::function<void(int)> onSelect,
+                   std::vector<bool> enabledChoices = {})
     {
         dismissChoicePrompt();
 
         juce::Component::SafePointer<SettingsWindowContent> safeContent(this);
         choicePrompt = std::make_unique<ChoicePopup>(
-            anchorBounds, choices, std::vector<bool>{}, selectedIndex,
+            anchorBounds, choices, std::move(enabledChoices), selectedIndex,
             [safeContent, select = std::move(onSelect)] (const int index)
             {
                 if (safeContent != nullptr && select != nullptr)
@@ -397,7 +398,7 @@ public:
                   {
                       if (safeControl != nullptr)
                           safeControl->setSelectedChoiceIndex(selectedIndex);
-                  });
+                  }, control.getEnabledChoices());
     }
 
     void dismissChoicePrompt()
@@ -1511,6 +1512,8 @@ public:
         content.showChoicePrompt(control);
     }
 
+    void refreshPinnedControlVisuals() { content.dock.refreshPinnedControlVisuals(); }
+
     void refreshFor(juce::Component& owner)
     {
         content.dismissChoicePrompt();
@@ -1827,6 +1830,7 @@ PluginEditor::PluginEditor(PluginProcessor& processorRef)
         corrDisplay.resized();
         corrDisplay.repaint();
         lvlsDisplay.resized();
+        if (settingsWindow != nullptr) settingsWindow->refreshPinnedControlVisuals();
     };
     settingsComponent.onScopBandLayoutChanged = [this]
     {
@@ -1844,7 +1848,11 @@ PluginEditor::PluginEditor(PluginProcessor& processorRef)
             scopDisplay.refreshWaveform();
     };
     settingsComponent.onLvlsPartsLayoutChanged = [this] { lvlsDisplay.resized(); };
-    settingsComponent.onAnalysisModeChanged = [this] { timerCallback(); };
+    settingsComponent.onAnalysisModeChanged = [this]
+    {
+        timerCallback();
+        if (settingsWindow != nullptr) settingsWindow->refreshPinnedControlVisuals();
+    };
     settingsComponent.onDisplaySelected = [safeEditor = juce::Component::SafePointer<PluginEditor>(this)] (int index)
     {
         if (safeEditor == nullptr) return;

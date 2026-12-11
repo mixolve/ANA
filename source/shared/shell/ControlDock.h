@@ -109,6 +109,15 @@ public:
         viewport.onViewChanged = nullptr;
         viewport.setViewedComponent(nullptr,false);
     }
+    void refreshPinnedControlVisuals()
+    {
+        // Refresh in place. Rebuilding dock items from a click inside AOF
+        // could destroy the button while its mouseUp handler is still active.
+        for (auto& item : items)
+            if (auto* source = dynamic_cast<ParameterControl*>(item.source.getComponent()))
+                if (auto* copy = dynamic_cast<ParameterControl*>(item.copy.get()))
+                    source->syncDockCopy(*copy);
+    }
     std::function<void()> onModeChanged;
     std::function<void(bool)> onInvertShowChanged;
     std::function<void(bool)> onControlHelpChanged;

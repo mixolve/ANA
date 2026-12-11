@@ -101,6 +101,21 @@ inline ana::spec::SpecProcessor::DisplayType readSpecDisplayType(
         : ana::spec::SpecProcessor::DisplayType::average;
 }
 
+inline bool isFirstSpecAverageOfflineForced(const PluginProcessor& processor) noexcept
+{
+    const auto* enabled = processor.getRawParameterValue(PluginProcessor::specFirstGraphAofParameterId);
+    return processor.isOfflineMode() && enabled != nullptr
+        && enabled->load(std::memory_order_relaxed) >= 0.5f;
+}
+
+inline ana::spec::SpecProcessor::DisplayType readOfflineFirstSpecDisplayType(
+    const PluginProcessor& processor) noexcept
+{
+    return isFirstSpecAverageOfflineForced(processor)
+        ? ana::spec::SpecProcessor::DisplayType::average
+        : readSpecDisplayType(processor, PluginProcessor::specFirstGraphTypeParameterId);
+}
+
 inline std::pair<ana::spec::Channel, ana::spec::Channel>
 specChannelsForMode(const ana::spec::MonitorMode mode) noexcept
 {

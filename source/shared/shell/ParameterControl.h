@@ -6,6 +6,8 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
+#include <vector>
 
 class ParameterControl final : public juce::Component, private juce::Timer
 {
@@ -18,13 +20,29 @@ public:
                      juce::String title,
                      Formatter formatter);
     ~ParameterControl() override;
-    void syncDockCopy(ParameterControl& copy) { copy.setInteractionEnabled(interactionEnabled,displayValueWhenDisabled); }
+    void syncDockCopy(ParameterControl& copy)
+    {
+        copy.setInteractionEnabled(interactionEnabled, displayValueWhenDisabled);
+        // A dock item can survive a project/state restoration without being
+        // recreated: synchronize its additional UI, not just its enabled flag.
+        if (inlineToggleEnabled && !copy.inlineToggleEnabled)
+            copy.setInlineFooterToggle(inlineToggleLabel, inlineToggleIsOn, inlineToggleOnClick);
+        if (effectiveChoiceOverride && !copy.effectiveChoiceOverride)
+            copy.setEffectiveChoiceOverride(effectiveChoiceOverride);
+        if (choiceEnabled && !copy.choiceEnabled)
+            copy.setChoiceEnabledPredicate(choiceEnabled);
+        copy.refreshEffectiveDisplay();
+    }
     std::unique_ptr<ParameterControl> createDockCopy()
     {
         auto copy=std::make_unique<ParameterControl>(parameterState,getParameterId(),titleText,valueFormatter);
         copy->setFixedBinding(true); copy->setValueParser(valueParser); if(discreteSteps>0) copy->setDiscreteSteps(discreteSteps);
         copy->setSquareStyle(true); copy->setDragUnitStep(dragUnitStep);
         copy->onValueChanged=onValueChanged;
+        copy->setEffectiveChoiceOverride(effectiveChoiceOverride);
+        copy->setChoiceEnabledPredicate(choiceEnabled);
+        if (inlineToggleEnabled)
+            copy->setInlineFooterToggle(inlineToggleLabel, inlineToggleIsOn, inlineToggleOnClick);
         copy->onUserChoiceChanged=onUserChoiceChanged; copy->onTextEditingChanged=onTextEditingChanged;
         return copy;
     }
@@ -49,6 +67,13 @@ public:
         return parameter != nullptr && choiceParameter == nullptr && boolParameter == nullptr;
     }
     juce::StringArray getChoiceNames() const;
+    std::vector<bool> getEnabledChoices() const;
+    void setEffectiveChoiceOverride(std::function<std::optional<int>()> overrideChoice);
+    void refreshEffectiveDisplay();
+    void setChoiceEnabledPredicate(std::function<bool(int)> allowChoice)
+    { choiceEnabled = std::move(allowChoice); }
+    void setInlineFooterToggle(juce::String label, std::function<bool()> isOn,
+                               std::function<void()> onToggle);
     int getSelectedChoiceIndex() const noexcept;
     bool isDiscreteGestureActive() const noexcept { return valueBox.isDiscreteGestureActive(); }
     void setSelectedChoiceIndex(int choiceIndex);
@@ -109,6 +134,14 @@ private:
     double dragUnitStep = 0.0;
     bool compact = false;
     bool squareStyle = false;
+    std::function<std::optional<int>()> effectiveChoiceOverride;
+    std::optional<int> lastEffectiveChoice;
+    std::optional<bool> lastInlineToggleState;
+    std::function<bool(int)> choiceEnabled;
+    bool inlineToggleEnabled = false;
+    juce::String inlineToggleLabel;
+    std::function<bool()> inlineToggleIsOn;
+    std::function<void()> inlineToggleOnClick;
     bool titleHovered=false;
     HoverAnimation titleHover { *this, false };
 };

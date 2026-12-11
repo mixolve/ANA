@@ -144,7 +144,7 @@ bool OfflineSpecView::captureSnapshot(const size_t snapshotIndex)
     const auto* displayedSpec = analysisResult->spec.get();
     captured.sampleRate = analysisResult->specSampleRate;
 
-    const auto firstType = readSpecDisplayType(processor, PluginProcessor::specFirstGraphTypeParameterId);
+    const auto firstType = readOfflineFirstSpecDisplayType(processor);
     displayedSpec->copySpectrum(firstChannel, firstType, captured.primary, captured.fftSize);
 
     if (captured.drawSecondGraph)
@@ -222,7 +222,7 @@ void OfflineSpecView::paint(juce::Graphics& graphics)
     const auto [firstChannel, secondChannel] = specChannelsForMode(monitorMode);
     const auto useSplitView = ana::spec::supportsSplitView(monitorMode);
     const auto drawSecondGraph = useSplitView;
-    const auto firstType = readSpecDisplayType(processor, PluginProcessor::specFirstGraphTypeParameterId);
+    const auto firstType = readOfflineFirstSpecDisplayType(processor);
     const auto secondType = readSpecDisplayType(processor, PluginProcessor::specSecondGraphTypeParameterId);
     const auto firstColour = readGraphColour(processor,
         PluginProcessor::specFirstGraphColourParameterId, ana::ui::defaultFirstGraphColourIndex);
@@ -643,8 +643,7 @@ void OfflineSpecView::timerCallback()
         }
         else
         {
-            const auto firstGraphType = static_cast<int>(readSpecDisplayType(
-                processor, PluginProcessor::specFirstGraphTypeParameterId));
+            const auto firstGraphType = static_cast<int>(readOfflineFirstSpecDisplayType(processor));
             if (displayedFirstGraphType != firstGraphType)
             {
                 displayedFirstGraphType = firstGraphType;

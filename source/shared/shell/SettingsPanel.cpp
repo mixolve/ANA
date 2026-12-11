@@ -195,6 +195,7 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
     displayControl.setFixedBinding(true);
     modeControl.onValueChanged = [this]
     {
+        specSettings.firstGraphTypeControl.refreshEffectiveDisplay();
         if (processor.isOfflineMode()) processor.forceOfflineRefresh();
         else processor.cancelOfflineAnalysis();
         if (onAnalysisModeChanged) onAnalysisModeChanged();
@@ -500,6 +501,31 @@ SettingsPanel::SettingsPanel(PluginProcessor& processorRef)
     lvlsSettings.metricsVisibleAttachment = std::make_unique<SubmoduleButtonAttachment>(
         processor.getParameters(), PluginProcessor::lvlsMetricsVisibleParameterId,
         lvlsSettings.metricsVisibleButton);
+    // AOF is an independent offline-only override of SPEC/FREQ's first graph.
+    // The realtime AVG/MAX parameter is deliberately never modified by AOF.
+    const auto isAofOn = [this]() -> bool
+    {
+        if (const auto* value = processor.getRawParameterValue(PluginProcessor::specFirstGraphAofParameterId))
+            return value->load(std::memory_order_relaxed) >= 0.5f;
+        return false;
+    };
+    const auto forceAverage = [this, isAofOn] { return processor.isOfflineMode() && isAofOn(); };
+    specSettings.firstGraphTypeControl.setEffectiveChoiceOverride([forceAverage]() -> std::optional<int>
+    { return forceAverage() ? std::optional<int>(0) : std::nullopt; });
+    specSettings.firstGraphTypeControl.setChoiceEnabledPredicate([forceAverage](int choice)
+    { return !forceAverage() || choice == 0; });
+    specSettings.firstGraphTypeControl.setInlineFooterToggle("AOF", isAofOn, [this, isAofOn]
+    {
+        if (auto* parameter = processor.getParameters().getParameter(PluginProcessor::specFirstGraphAofParameterId))
+        {
+            parameter->beginChangeGesture();
+            parameter->setValueNotifyingHost(isAofOn() ? 0.0f : 1.0f);
+            parameter->endChangeGesture();
+            specSettings.firstGraphTypeControl.refreshEffectiveDisplay();
+            if (onDisplaySettingsChanged) onDisplaySettingsChanged();
+        }
+    });
+
     const auto requestChoice = [this] (ParameterControl& control)
     {
         if (onChoiceRequested)
@@ -778,6 +804,7 @@ void SettingsPanel::refreshExternalState()
     scopSettings.equalHeightButton.setToggleState(processor.areScopBandsEqualHeight(),juce::dontSendNotification);
     scopSettings.linkedNormalizeButton.setToggleState(processor.isScopLinkedNormalized(),juce::dontSendNotification);
     const bool realtime = !processor.isOfflineMode();
+    specSettings.firstGraphTypeControl.refreshEffectiveDisplay();
     modeControl.setInteractionEnabled(processor.isOfflineAvailable(), true);
     const auto displayIndex = processor.getDisplayChoiceIndex();
     if (pendingDisplayChoice < 0 && !displayControl.isDiscreteGestureActive())

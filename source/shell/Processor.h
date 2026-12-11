@@ -94,6 +94,7 @@ public:
     static constexpr const char* specFilledDisplayParameterId = "spec/freq/filled";
     static constexpr const char* specSecondGraphParameterId = "spec/freq/graph-2";
     static constexpr const char* specFirstGraphTypeParameterId = "spec/freq/graph-1-type";
+    static constexpr const char* specFirstGraphAofParameterId = "spec/freq/graph-1-aof";
     static constexpr const char* specSecondGraphTypeParameterId = "spec/freq/graph-2-type";
     static constexpr const char* specFirstGraphColourParameterId = "spec/freq/graph-1-color";
     static constexpr const char* specSecondGraphColourParameterId = "spec/freq/graph-2-color";
