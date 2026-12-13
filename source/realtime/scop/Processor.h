@@ -68,8 +68,7 @@ private:
         dsp::LinkwitzRileyCrossover::defaultFrequencies;
     size_t currentCrossoverCount = dsp::LinkwitzRileyCrossover::numCrossovers;
     std::array<std::array<std::array<std::atomic<float>, ringCapacity>, numSourceChannels>, numBands> ringBuffers;
-    std::array<std::array<std::atomic<float>, ringCapacity>, scop::analysisChannelCount> widebandMinimumRingBuffers;
-    std::array<std::array<std::atomic<float>, ringCapacity>, scop::analysisChannelCount> widebandMaximumRingBuffers;
+    std::array<std::array<std::atomic<float>, ringCapacity>, scop::analysisChannelCount> widebandRingBuffers;
     // Unlike the native ring, these extrema are accumulated on the audio thread
     // before the display thread ever receives or decimates samples.
     std::array<std::array<std::atomic<float>, peakRingCapacity>, scop::analysisChannelCount> peakMinimumRingBuffers;

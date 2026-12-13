@@ -36,12 +36,6 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
 {
     juce::ScopedNoDenormals noDenormals;
     processBlockForARA(buffer, isRealtime(), getPlayHead());
-    for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
-        if (buffer.getMagnitude(channel, 0, buffer.getNumSamples()) >= 1.0f)
-        {
-            dockClipCount.fetch_add(1, std::memory_order_relaxed);
-            break;
-        }
     const auto offline = isOfflineMode();
     if (processingOffline != offline)
     {
@@ -64,7 +58,15 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     hostTransportState.store(hostTransportStateAvailable ? (hostIsPlaying ? 1 : 0) : -1,
                              std::memory_order_relaxed);
     if (offline)
+    {
+        for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
+            if (buffer.getMagnitude(channel, 0, buffer.getNumSamples()) >= 1.0f)
+            {
+                dockClipCount.fetch_add(1, std::memory_order_relaxed);
+                break;
+            }
         return;
+    }
 
     const auto* compensation = getRawParameterValue(compensationParameterId);
     const auto analysisGain = compensation != nullptr
@@ -88,19 +90,23 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
 
     const auto page = getAnalyzerPageState();
     const auto channels = juce::jmin(buffer.getNumChannels(), analysisScratch.getNumChannels());
+    bool clipped = false;
+    for (int channel = channels; channel < buffer.getNumChannels() && !clipped; ++channel)
+        clipped = buffer.getMagnitude(channel, 0, buffer.getNumSamples()) >= 1.0f;
     for (int offset = 0; offset < buffer.getNumSamples(); offset += analysisScratch.getNumSamples())
     {
         const auto count = juce::jmin(analysisScratch.getNumSamples(), buffer.getNumSamples() - offset);
         for (int channel = 0; channel < channels; ++channel)
         {
-            analysisScratch.copyFromWithRamp(channel, 0, buffer.getReadPointer(channel, offset), count,
-                                             analysisGain, analysisGain);
-            // Analysis must not poison its FFT/filter history when another plug-in
-            // produces NaN/Inf. The host's original audio buffer stays untouched.
+            const auto* input = buffer.getReadPointer(channel, offset);
             auto* samples = analysisScratch.getWritePointer(channel);
             for (int sample = 0; sample < count; ++sample)
-                if (! std::isfinite(samples[sample]))
-                    samples[sample] = 0.0f;
+            {
+                const auto raw = input[sample];
+                clipped |= std::abs(raw) >= 1.0f;
+                const auto adjusted = raw * analysisGain;
+                samples[sample] = std::isfinite(adjusted) ? adjusted : 0.0f;
+            }
         }
         juce::AudioBuffer<float> analysisBuffer(analysisScratch.getArrayOfWritePointers(), channels, count);
         const auto chunkTransportStarted = transportStarted && offset == 0;
@@ -188,6 +194,8 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         }
     }
 
+    if (clipped)
+        dockClipCount.fetch_add(1, std::memory_order_relaxed);
     if (hostTransportStateAvailable)
         hostWasPlaying = hostIsPlaying;
 

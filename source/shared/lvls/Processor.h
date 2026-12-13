@@ -75,6 +75,9 @@ public:
         return mode == 0 && stereoInput != 0 ? stereoInput + 2 : mode;
     }
     Values getValues(size_t loudnessChannel = 0) const noexcept;
+    using RequestTasks = bool (*)(void*, uint32_t) noexcept;
+    void setThreadPool(void* context, RequestTasks request) noexcept;
+    void runIntegratedTask(uint32_t task) noexcept;
     // Atomically consume the highest true peaks received since the previous
     // readout poll. Meter ballistics are deliberately not involved.
     std::array<float, 4> consumeReadoutPeakGains() noexcept;
@@ -98,9 +101,16 @@ public:
 private:
     void configureKWeighting() noexcept;
     struct Loudness;
+    void* threadPoolContext = nullptr;
+    RequestTasks requestTasks = nullptr;
+    unsigned int measuredBatches = 0;
+    double serialTaskMicroseconds = 0.0;
+    double parallelTaskMicroseconds = 0.0;
+    bool useThreadPool = true;
+    void updateIntegrated(uint32_t tasks, int samples) noexcept;
     void updateRollingLoudnessPowers(std::span<Loudness> meters) noexcept;
-    void publishLoudnessFrame(std::span<Loudness> meters, bool includeMetrics) noexcept;
-    void addLoudnessBlock(float power,
+    bool publishLoudnessFrame(std::span<Loudness> meters, bool includeMetrics) noexcept;
+    bool addLoudnessBlock(float power,
                           std::array<double, loudnessHistogramBinCount>& energies,
                           std::array<uint64_t, loudnessHistogramBinCount>& counts) noexcept;
     struct Loudness

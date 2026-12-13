@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 
 namespace ana::lvls
 {
@@ -80,6 +81,9 @@ float LvlsProcessor::Biquad::process(const float input) noexcept
 void LvlsProcessor::prepare(const double newSampleRate, const int maximumBlockSamples) noexcept
 {
     sampleRate = std::max(1.0, newSampleRate);
+    measuredBatches = 0;
+    serialTaskMicroseconds = parallelTaskMicroseconds = 0.0;
+    useThreadPool = true;
     loudnessFrameSampleCount = static_cast<uint32_t>(std::max(1.0, std::round(sampleRate * loudnessFrameStepSeconds)));
     const auto maximumRmsWindowSamples = static_cast<size_t>(std::ceil(sampleRate * 3.0));
     for (auto& history : rmsPowerHistory)
@@ -217,6 +221,8 @@ void LvlsProcessor::processBlock(const juce::AudioBuffer<float>& buffer,
     }
 
     const auto sampleCount = buffer.getNumSamples();
+    const auto previousIntegratedFrameCount = integratedFrameWriteCount;
+    bool loudnessRangeChanged = false;
     const auto channelCount = std::min(2, buffer.getNumChannels());
     std::array<float, 4> blockPeaks {};
     if (options.peakRms && truePeakOversampler != nullptr)
@@ -379,7 +385,7 @@ void LvlsProcessor::processBlock(const juce::AudioBuffer<float>& buffer,
             if (pendingLoudnessFrameSamples >= loudnessFrameSampleCount)
             {
                 updateRollingLoudnessPowers(meters);
-                publishLoudnessFrame(meters, options.metrics);
+                loudnessRangeChanged |= publishLoudnessFrame(meters, options.metrics);
             }
         }
         if (processRmsSignal)
@@ -467,14 +473,60 @@ void LvlsProcessor::processBlock(const juce::AudioBuffer<float>& buffer,
             ? static_cast<float>(std::clamp(100.0 * positive / total, 0.0, 100.0)) : -1.0f,
             std::memory_order_release);
     }
+    if (processLoudnessSignal && integratedFrameWriteCount != previousIntegratedFrameCount
+        && loudnessPowerWriteCount >= momentaryWindowSamples)
+        updateIntegrated(static_cast<uint32_t>(meters.size()), sampleCount);
     if (options.loudness)
         for (auto& meter : meters)
             meter.publish(loudnessPowerWriteCount >= momentaryWindowSamples,
                           loudnessPowerWriteCount >= shortTermWindowSamples);
-    if (options.metrics)
+    if (loudnessRangeChanged)
         publishedLoudnessRange.store(getLoudnessRange(), std::memory_order_release);
 
     revision.fetch_add(1, std::memory_order_release);
+}
+
+void LvlsProcessor::setThreadPool(void* context, RequestTasks request) noexcept
+{
+    threadPoolContext = context;
+    requestTasks = request;
+}
+
+void LvlsProcessor::updateIntegrated(uint32_t tasks, int samples) noexcept
+{
+    constexpr int minimumParallelBlockSamples = 1024;
+    constexpr unsigned int calibrationBatches = 8;
+    const auto eligible = samples >= minimumParallelBlockSamples && requestTasks != nullptr && useThreadPool;
+    const auto measuring = eligible && measuredBatches < calibrationBatches;
+    const auto tryParallel = eligible && (!measuring || measuredBatches % 2 != 0);
+    const auto start = measuring ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const auto executed = tryParallel && requestTasks(threadPoolContext, tasks);
+    if (!executed)
+        for (uint32_t task = 0; task < tasks; ++task)
+            runIntegratedTask(task);
+
+    if (tryParallel && !executed)
+    {
+        useThreadPool = false;
+        return;
+    }
+
+    if (measuring)
+    {
+        const auto elapsed = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+        (executed ? parallelTaskMicroseconds : serialTaskMicroseconds) += elapsed;
+        if (++measuredBatches == calibrationBatches)
+            useThreadPool = parallelTaskMicroseconds < serialTaskMicroseconds * 0.9;
+    }
+}
+
+void LvlsProcessor::runIntegratedTask(uint32_t task) noexcept
+{
+    if (task < loudness.size())
+    {
+        auto& meter = loudness[task];
+        meter.publishedIntegratedLufs.store(meter.getIntegratedLufs(), std::memory_order_release);
+    }
 }
 
 void LvlsProcessor::Loudness::publish(bool momentaryReady, bool shortTermReady) noexcept
@@ -571,11 +623,9 @@ void LvlsProcessor::updateRollingLoudnessPowers(std::span<Loudness> meters) noex
     }
 }
 
-void LvlsProcessor::publishLoudnessFrame(std::span<Loudness> meters, bool includeMetrics) noexcept
+bool LvlsProcessor::publishLoudnessFrame(std::span<Loudness> meters, bool includeMetrics) noexcept
 {
-    if (pendingLoudnessFrameSamples == 0)
-        return;
-
+    pendingLoudnessFrameSamples = 0;
     ++integratedFrameWriteCount;
     if (loudnessPowerWriteCount >= momentaryWindowSamples)
     {
@@ -583,33 +633,29 @@ void LvlsProcessor::publishLoudnessFrame(std::span<Loudness> meters, bool includ
         {
             addLoudnessBlock(meter.momentaryLufsPower, meter.integratedLoudnessEnergies,
                              meter.integratedLoudnessCounts);
-            meter.publishedIntegratedLufs.store(meter.getIntegratedLufs(), std::memory_order_release);
         }
     }
 
-    if (loudnessPowerWriteCount >= shortTermWindowSamples)
-    {
-        if (includeMetrics && integratedFrameWriteCount % loudnessRangeFrameStride == 0)
-            addLoudnessBlock(loudness.front().shortTermLufsPower,
-                             loudnessRangeEnergies,
-                             loudnessRangeCounts);
-    }
-    pendingLoudnessFrameSamples = 0;
+    return includeMetrics && loudnessPowerWriteCount >= shortTermWindowSamples
+        && integratedFrameWriteCount % loudnessRangeFrameStride == 0
+        && addLoudnessBlock(loudness.front().shortTermLufsPower,
+                            loudnessRangeEnergies, loudnessRangeCounts);
 }
 
-void LvlsProcessor::addLoudnessBlock(
+bool LvlsProcessor::addLoudnessBlock(
     const float power,
     std::array<double, loudnessHistogramBinCount>& energies,
     std::array<uint64_t, loudnessHistogramBinCount>& counts) noexcept
 {
     const auto blockLufs = lufsFromPower(power);
     if (blockLufs < absoluteLoudnessGate)
-        return;
+        return false;
 
     const auto index = juce::jlimit(0, static_cast<int>(loudnessHistogramBinCount) - 1,
         juce::roundToInt((blockLufs - loudnessHistogramLow) / loudnessHistogramStep));
     energies[static_cast<size_t>(index)] += power;
     ++counts[static_cast<size_t>(index)];
+    return true;
 }
 
 float LvlsProcessor::Loudness::getIntegratedLufs() const noexcept

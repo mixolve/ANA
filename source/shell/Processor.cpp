@@ -210,6 +210,13 @@ void PluginProcessor::setIHostApplication(Steinberg::FUnknown* hostApplication)
     monitorHostBridge.setEnabled(isOfflineMonitorLocation());
 }
 
+void PluginProcessor::setReaperHostContext(ReaperHostBridge::HostApi api, ReaperHostBridge::HostParent parent)
+{
+    reaperHostBridge.setHostContext(api, parent);
+    monitorHostBridge.setHostContext(std::move(api), std::move(parent));
+    monitorHostBridge.setEnabled(isOfflineMonitorLocation());
+}
+
 bool PluginProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
 {
     const auto input = layouts.getMainInputChannelSet();

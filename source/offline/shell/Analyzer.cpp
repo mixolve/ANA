@@ -16,6 +16,7 @@
 #include <limits>
 #include <memory>
 #include <set>
+#include <cstring>
 
 namespace ana::offline
 {
@@ -39,11 +40,15 @@ bool readSourceBlocks(juce::AudioFormatReader& reader,
 {
     const auto increment = reader.sampleRate / outputRate;
     const auto resample = ! juce::approximatelyEqual(reader.sampleRate, outputRate);
+    const BandlimitedResampler resampler(increment);
     const auto sampleCount = resample
         ? std::max<juce::int64>(1, static_cast<juce::int64>(std::llround(static_cast<double>(end - start) / increment)))
         : end - start;
     juce::AudioBuffer<float> buffer(2, readBlockSize);
     juce::AudioBuffer<float> sourceBuffer;
+    juce::int64 previousReadStart = 0;
+    juce::int64 previousReadEnd = 0;
+    juce::int64 previousFirst = 0;
     if (resample)
     {
         BandlimitedResampler::prepare();
@@ -66,27 +71,47 @@ bool readSourceBlocks(juce::AudioFormatReader& reader,
                 + BandlimitedResampler::kernelRadius + 1;
             const auto readStart = std::max(start, first);
             const auto readEnd = std::min(end, last);
-            sourceBuffer.clear();
-            if (readEnd > readStart
-                && ! reader.read(&sourceBuffer, static_cast<int>(readStart - first),
-                                  static_cast<int>(readEnd - readStart), readStart, true, true))
-                return false;
+            const auto overlap = readStart >= previousReadStart
+                ? std::max<juce::int64>(0, std::min(previousReadEnd, readEnd) - readStart) : 0;
+            const auto destination = static_cast<int>(readStart - first);
+            const auto reused = static_cast<int>(overlap);
             for (int channel = 0; channel < 2; ++channel)
-                for (int sample = 0; sample < samples; ++sample)
-                    buffer.setSample(channel, sample, BandlimitedResampler::interpolate(
-                        sourceBuffer.getReadPointer(channel), static_cast<int>(last - first),
-                        sourcePosition - static_cast<double>(first) + sample * increment, increment));
+            {
+                auto* data = sourceBuffer.getWritePointer(channel);
+                if (reused > 0)
+                    std::memmove(data + destination, data + (readStart - previousFirst),
+                                 static_cast<size_t>(reused) * sizeof(float));
+                std::fill(data, data + destination, 0.0f);
+                std::fill(data + (readEnd - first), data + (last - first), 0.0f);
+            }
+            if (readEnd > readStart + overlap
+                && !reader.read(&sourceBuffer, destination + reused,
+                                static_cast<int>(readEnd - readStart - overlap),
+                                readStart + overlap, true, true))
+                return false;
+            previousReadStart = readStart;
+            previousReadEnd = readEnd;
+            previousFirst = first;
+            const auto* inLeft = sourceBuffer.getReadPointer(0);
+            const auto* inRight = sourceBuffer.getReadPointer(1);
+            auto* outLeft = buffer.getWritePointer(0);
+            auto* outRight = buffer.getWritePointer(1);
+            for (int sample = 0; sample < samples; ++sample)
+            {
+                const auto output = resampler.interpolateStereo(inLeft, inRight, static_cast<int>(last - first),
+                    sourcePosition - static_cast<double>(first) + sample * increment);
+                outLeft[sample] = output[0];
+                outRight[sample] = output[1];
+            }
         }
         else if (! reader.read(&buffer, 0, samples, start + position, true, true))
             return false;
         buffer.applyGain(0, samples, gain);
-        // Decoders and ARA sources may contain non-finite float samples.
-        // Keep a bad sample from contaminating the following DSP accumulators.
         for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
         {
             auto* data = buffer.getWritePointer(channel);
             for (int sample = 0; sample < samples; ++sample)
-                if (! std::isfinite(data[sample]))
+                if (!std::isfinite(data[sample]))
                     data[sample] = 0.0f;
         }
         juce::AudioBuffer<float> block(buffer.getArrayOfWritePointers(), 2, samples);

@@ -24,6 +24,9 @@ public:
     void start();
     void stop();
     void setHostApplication(Steinberg::FUnknown* hostApplication);
+    using HostApi = std::function<void*(const char*)>;
+    using HostParent = std::function<void*(int)>;
+    void setHostContext(HostApi api, HostParent parent);
     // REAPER's native window-screenset registration (optional outside REAPER).
     using ScreensetCallback = std::intptr_t (*)(int, const char*, void*, void*, int);
     bool registerScreensetWindow(const char* id, ScreensetCallback callback, void* context) const;
@@ -57,7 +60,8 @@ private:
     ShouldScan shouldScan;
     mutable juce::CriticalSection hostLock;
     mutable juce::CriticalSection choicesLock;
-    void* hostApplication = nullptr;
+    HostApi hostApi;
+    HostParent hostParent;
     // Checked on the host audio callback: never acquire hostLock here.
     std::atomic<bool> hostInterfaceAvailable { false };
     std::vector<ana::offline::SourceChoice> cachedTakeChoices;

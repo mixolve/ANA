@@ -119,10 +119,7 @@ void MultibandScop::processBlock(const juce::AudioBuffer<float>& buffer) noexcep
             pendingPeakCount = 0;
         }
         for (size_t modeIndex = 0; modeIndex < modes.size(); ++modeIndex)
-        {
-            widebandMinimumRingBuffers[modeIndex][ringIndex].store(modes[modeIndex], std::memory_order_relaxed);
-            widebandMaximumRingBuffers[modeIndex][ringIndex].store(modes[modeIndex], std::memory_order_relaxed);
-        }
+            widebandRingBuffers[modeIndex][ringIndex].store(modes[modeIndex], std::memory_order_relaxed);
 
         for (size_t bandIndex = 0; bandIndex < numBands; ++bandIndex)
         {
@@ -171,10 +168,8 @@ void MultibandScop::copySince(SampleBatch& destination, uint64_t& readCursor) co
         for (size_t sampleIndex = 0; sampleIndex < sampleCount; ++sampleIndex)
         {
             const auto ringIndex = static_cast<size_t>(startCursor + sampleIndex) & (ringCapacity - 1);
-            minimums[sampleIndex] = widebandMinimumRingBuffers[modeIndex][ringIndex]
-                .load(std::memory_order_relaxed);
-            maximums[sampleIndex] = widebandMaximumRingBuffers[modeIndex][ringIndex]
-                .load(std::memory_order_relaxed);
+            const auto sample = widebandRingBuffers[modeIndex][ringIndex].load(std::memory_order_relaxed);
+            minimums[sampleIndex] = maximums[sampleIndex] = sample;
         }
     }
 
@@ -197,10 +192,8 @@ void MultibandScop::copyWidebandSince(SampleBatch& destination, uint64_t& readCu
         for (size_t sampleIndex = 0; sampleIndex < sampleCount; ++sampleIndex)
         {
             const auto ringIndex = static_cast<size_t>(startCursor + sampleIndex) & (ringCapacity - 1);
-            minimums[sampleIndex] = widebandMinimumRingBuffers[modeIndex][ringIndex]
-                .load(std::memory_order_relaxed);
-            maximums[sampleIndex] = widebandMaximumRingBuffers[modeIndex][ringIndex]
-                .load(std::memory_order_relaxed);
+            const auto sample = widebandRingBuffers[modeIndex][ringIndex].load(std::memory_order_relaxed);
+            minimums[sampleIndex] = maximums[sampleIndex] = sample;
         }
     }
     readCursor = endCursor;

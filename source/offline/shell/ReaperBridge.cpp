@@ -20,13 +20,13 @@
 
 namespace
 {
-#if JucePlugin_Build_VST3
 struct ReaProject;
 struct MediaTrack;
 struct MediaItem;
 struct MediaItem_Take;
 struct PCM_source;
 
+#if JucePlugin_Build_VST3
 class IReaperHostApplication : public Steinberg::FUnknown
 {
 public:
@@ -43,11 +43,12 @@ protected:
 
 static constexpr Steinberg::TUID reaperHostApplicationIid = INLINE_UID(
     0x79655E36, 0x77EE4267, 0xA573FEF7, 0x4912C27C);
+#endif
 
 template <typename Function>
-Function getReaperApi(IReaperHostApplication& host, const char* name)
+Function getReaperApi(const ReaperHostBridge::HostApi& api, const char* name)
 {
-    return reinterpret_cast<Function>(host.getReaperApi(name));
+    return reinterpret_cast<Function>(api(name));
 }
 
 juce::String getReaperObjectString(const auto function,
@@ -126,7 +127,6 @@ std::optional<uint64_t> getReaperAudioContentFingerprint(
 
     return hash;
 }
-#endif
 }
 
 ReaperHostBridge::ReaperHostBridge(ApplyTakeChoices applyTakeChoicesIn, const bool followSelectedTrackIn,
@@ -165,25 +165,27 @@ void ReaperHostBridge::setHostApplication(Steinberg::FUnknown* newHostApplicatio
             nextHost = static_cast<IReaperHostApplication*>(queriedInterface);
     }
 
+    if (nextHost != nullptr)
     {
-        const juce::ScopedLock scopedLock(hostLock);
-        auto* currentHost = static_cast<IReaperHostApplication*>(hostApplication);
-
-        if (nextHost == currentHost)
-        {
-            if (nextHost != nullptr)
-                nextHost->release();
-            return;
-        }
-
-        if (currentHost != nullptr)
-            currentHost->release();
-        hostApplication = nextHost;
-        hostInterfaceAvailable.store(nextHost != nullptr, std::memory_order_release);
+        auto host = std::shared_ptr<IReaperHostApplication>(nextHost, [](auto* ref) { ref->release(); });
+        setHostContext([host](const char* name) { return host->getReaperApi(name); },
+                       [host](int which) { return host->getReaperParent(static_cast<Steinberg::uint32>(which)); });
+        return;
     }
 #else
     juce::ignoreUnused(newHostApplication);
 #endif
+    setHostContext({}, {});
+}
+
+void ReaperHostBridge::setHostContext(HostApi api, HostParent parent)
+{
+    {
+        const juce::ScopedLock scopedLock(hostLock);
+        hostApi = std::move(api);
+        hostParent = std::move(parent);
+        hostInterfaceAvailable.store(bool(hostApi), std::memory_order_release);
+    }
 
     // Host-interface reattachment is not a media edit; retain the last valid catalogue and rescan semantically.
     lastProjectState.store(-1, std::memory_order_release);
@@ -194,53 +196,37 @@ bool ReaperHostBridge::registerScreensetWindow(const char* id,
                                                 ScreensetCallback callback,
                                                 void* context) const
 {
-#if JucePlugin_Build_VST3
     const juce::ScopedLock scopedLock(hostLock);
-    auto* host = static_cast<IReaperHostApplication*>(hostApplication);
-    if (host == nullptr || id == nullptr || callback == nullptr)
+    if (!hostApi || id == nullptr || callback == nullptr)
         return false;
     using Register = void (*)(char*, ScreensetCallback, void*);
-    const auto registerWindow = getReaperApi<Register>(*host, "screenset_registerNew");
+    const auto registerWindow = getReaperApi<Register>(hostApi, "screenset_registerNew");
     if (registerWindow == nullptr)
         return false;
     registerWindow(const_cast<char*>(id), callback, context);
     return true;
-#else
-    juce::ignoreUnused(id, callback, context);
-    return false;
-#endif
 }
 
 void ReaperHostBridge::unregisterScreensetWindow(void* context) const
 {
-#if JucePlugin_Build_VST3
     const juce::ScopedLock scopedLock(hostLock);
-    auto* host = static_cast<IReaperHostApplication*>(hostApplication);
-    if (host == nullptr)
+    if (!hostApi)
         return;
     using Unregister = void (*)(void*);
-    if (const auto unregisterWindow = getReaperApi<Unregister>(*host, "screenset_unregisterByParam"))
+    if (const auto unregisterWindow = getReaperApi<Unregister>(hostApi, "screenset_unregisterByParam"))
         unregisterWindow(context);
-#else
-    juce::ignoreUnused(context);
-#endif
 }
 
 int ReaperHostBridge::getProjectStateChangeCount() const
 {
-#if JucePlugin_Build_VST3
     const juce::ScopedLock scopedLock(hostLock);
-    auto* host = static_cast<IReaperHostApplication*>(hostApplication);
-    if (host == nullptr)
+    if (!hostApi)
         return -1;
 
     using GetProjectStateChangeCount = int (*)(ReaProject*);
     const auto getProjectStateChangeCount = getReaperApi<GetProjectStateChangeCount>(
-        *host, "GetProjectStateChangeCount");
-    return getProjectStateChangeCount != nullptr ? getProjectStateChangeCount(nullptr) : -1;
-#else
-    return -1;
-#endif
+        hostApi, "GetProjectStateChangeCount");
+    return getProjectStateChangeCount != nullptr ? getProjectStateChangeCount(static_cast<ReaProject*>(hostParent(3))) : -1;
 }
 
 void ReaperHostBridge::timerCallback()
@@ -255,8 +241,7 @@ void ReaperHostBridge::refresh()
 
 void ReaperHostBridge::updateCatalogue(const bool forceScan)
 {
-#if JucePlugin_Build_VST3
-    if (! enabled.load(std::memory_order_acquire)
+    if (! isAvailable() || ! enabled.load(std::memory_order_acquire)
         || (! forceScan && ! juce::Process::isForegroundProcess()))
         return;
     // Retained MONITOR/TRACK settings are not permission to scan host media
@@ -355,29 +340,30 @@ void ReaperHostBridge::updateCatalogue(const bool forceScan)
         const auto initialised = applyTakeChoices != nullptr && applyTakeChoices(choices);
         takeChoicesInitialised.store(initialised, std::memory_order_release);
     }
-#endif
-    juce::ignoreUnused(forceScan);
 }
 
 std::optional<ReaperHostBridge::TrackTarget> ReaperHostBridge::getTargetTrack() const
 {
-#if JucePlugin_Build_VST3
     const juce::ScopedLock scopedLock(hostLock);
-    auto* host = static_cast<IReaperHostApplication*>(hostApplication);
-    if (host == nullptr)
+    if (!hostApi)
         return std::nullopt;
 
-    auto* track = followSelectedTrack ? nullptr : static_cast<MediaTrack*>(host->getReaperParent(1));
+    auto* project = static_cast<ReaProject*>(hostParent(3));
+    auto* track = followSelectedTrack ? nullptr : static_cast<MediaTrack*>(hostParent(1));
+    if (!followSelectedTrack && track == nullptr)
+        if (auto* take = static_cast<MediaItem_Take*>(hostParent(2)))
+            if (const auto getTrack = getReaperApi<MediaTrack* (*)(MediaItem_Take*)>(hostApi, "GetMediaItemTake_Track"))
+                track = getTrack(take);
     if (followSelectedTrack)
     {
         using GetSelectedTrack2 = MediaTrack* (*)(ReaProject*, int, bool);
         using GetSelectedTrack = MediaTrack* (*)(ReaProject*, int);
-        const auto getSelectedTrack2 = getReaperApi<GetSelectedTrack2>(*host, "GetSelectedTrack2");
-        const auto getSelectedTrack = getReaperApi<GetSelectedTrack>(*host, "GetSelectedTrack");
+        const auto getSelectedTrack2 = getReaperApi<GetSelectedTrack2>(hostApi, "GetSelectedTrack2");
+        const auto getSelectedTrack = getReaperApi<GetSelectedTrack>(hostApi, "GetSelectedTrack");
         if (getSelectedTrack2 == nullptr && getSelectedTrack == nullptr)
             return std::nullopt;
-        track = getSelectedTrack2 != nullptr ? getSelectedTrack2(nullptr, 0, true)
-                                             : getSelectedTrack(nullptr, 0);
+        track = getSelectedTrack2 != nullptr ? getSelectedTrack2(project, 0, true)
+                                             : getSelectedTrack(project, 0);
     }
     // Missing focus/selection is not a request to clear the last analysed track.
     if (track == nullptr)
@@ -385,8 +371,8 @@ std::optional<ReaperHostBridge::TrackTarget> ReaperHostBridge::getTargetTrack() 
 
     using GetSetMediaTrackInfoString = bool (*)(MediaTrack*, const char*, char*, bool);
     using GetMediaTrackInfoValue = double (*)(MediaTrack*, const char*);
-    const auto getString = getReaperApi<GetSetMediaTrackInfoString>(*host, "GetSetMediaTrackInfo_String");
-    const auto getValue = getReaperApi<GetMediaTrackInfoValue>(*host, "GetMediaTrackInfo_Value");
+    const auto getString = getReaperApi<GetSetMediaTrackInfoString>(hostApi, "GetSetMediaTrackInfo_String");
+    const auto getValue = getReaperApi<GetMediaTrackInfoValue>(hostApi, "GetMediaTrackInfo_Value");
     TrackTarget target;
     target.track = track;
     target.id = getReaperObjectString(getString, track, "GUID");
@@ -397,34 +383,27 @@ std::optional<ReaperHostBridge::TrackTarget> ReaperHostBridge::getTargetTrack() 
     if (target.name.isEmpty())
         target.name = target.number < 0 ? "MASTER" : "Track " + juce::String(target.number);
     return target;
-#else
-    return std::nullopt;
-#endif
 }
 
 std::optional<std::vector<void*>> ReaperHostBridge::getSelectedItems() const
 {
-#if JucePlugin_Build_VST3
     const juce::ScopedLock scopedLock(hostLock);
-    auto* host = static_cast<IReaperHostApplication*>(hostApplication);
-    if (host == nullptr)
+    if (!hostApi)
         return std::nullopt;
     using CountSelectedMediaItems = int (*)(ReaProject*);
     using GetSelectedMediaItem = MediaItem* (*)(ReaProject*, int);
-    const auto countItems = getReaperApi<CountSelectedMediaItems>(*host, "CountSelectedMediaItems");
-    const auto getItem = getReaperApi<GetSelectedMediaItem>(*host, "GetSelectedMediaItem");
+    const auto countItems = getReaperApi<CountSelectedMediaItems>(hostApi, "CountSelectedMediaItems");
+    const auto getItem = getReaperApi<GetSelectedMediaItem>(hostApi, "GetSelectedMediaItem");
     if (countItems == nullptr || getItem == nullptr)
         return std::nullopt;
     std::vector<void*> items;
-    const auto count = std::max(0, countItems(nullptr));
+    auto* project = static_cast<ReaProject*>(hostParent(3));
+    const auto count = std::max(0, countItems(project));
     items.reserve(static_cast<size_t>(count));
     for (int index = 0; index < count; ++index)
-        if (auto* item = getItem(nullptr, index))
+        if (auto* item = getItem(project, index))
             items.push_back(item);
     return items;
-#else
-    return std::nullopt;
-#endif
 }
 
 std::optional<std::vector<ana::offline::SourceChoice>> ReaperHostBridge::scanTakeChoices(
@@ -432,10 +411,8 @@ std::optional<std::vector<ana::offline::SourceChoice>> ReaperHostBridge::scanTak
 {
     std::vector<ana::offline::SourceChoice> choices;
 
-#if JucePlugin_Build_VST3
     const juce::ScopedLock scopedLock(hostLock);
-    auto* host = static_cast<IReaperHostApplication*>(hostApplication);
-    if (host == nullptr)
+    if (!hostApi)
         return std::nullopt;
 
     using CountTrackMediaItems = int (*)(MediaTrack*);
@@ -454,21 +431,21 @@ std::optional<std::vector<ana::offline::SourceChoice>> ReaperHostBridge::scanTak
     using GetSetMediaItemInfoString = bool (*)(MediaItem*, const char*, char*, bool);
     using GetSetMediaItemTakeInfoString = bool (*)(MediaItem_Take*, const char*, char*, bool);
 
-    const auto countTrackMediaItems = getReaperApi<CountTrackMediaItems>(*host, "CountTrackMediaItems");
-    const auto getTrackMediaItem = getReaperApi<GetTrackMediaItem>(*host, "GetTrackMediaItem");
-    const auto getMediaItemNumTakes = getReaperApi<GetMediaItemNumTakes>(*host, "GetMediaItemNumTakes");
-    const auto getMediaItemTake = getReaperApi<GetMediaItemTake>(*host, "GetMediaItemTake");
-    const auto getActiveTake = getReaperApi<GetActiveTake>(*host, "GetActiveTake");
-    const auto getMediaItemTakeSource = getReaperApi<GetMediaItemTakeSource>(*host, "GetMediaItemTake_Source");
-    const auto getMediaSourceFileName = getReaperApi<GetMediaSourceFileName>(*host, "GetMediaSourceFileName");
-    const auto getMediaSourceLength = getReaperApi<GetMediaSourceLength>(*host, "GetMediaSourceLength");
-    const auto getMediaSourceSampleRate = getReaperApi<GetMediaSourceSampleRate>(*host, "GetMediaSourceSampleRate");
-    const auto getMediaSourceNumChannels = getReaperApi<GetMediaSourceNumChannels>(*host, "GetMediaSourceNumChannels");
-    const auto getPeaks = getReaperApi<PCMSourceGetPeaks>(*host, "PCM_Source_GetPeaks");
-    const auto getMediaItemInfoValue = getReaperApi<GetMediaItemInfoValue>(*host, "GetMediaItemInfo_Value");
-    const auto getMediaItemTakeInfoValue = getReaperApi<GetMediaItemTakeInfoValue>(*host, "GetMediaItemTakeInfo_Value");
-    const auto getSetMediaItemInfoString = getReaperApi<GetSetMediaItemInfoString>(*host, "GetSetMediaItemInfo_String");
-    const auto getSetMediaItemTakeInfoString = getReaperApi<GetSetMediaItemTakeInfoString>(*host, "GetSetMediaItemTakeInfo_String");
+    const auto countTrackMediaItems = getReaperApi<CountTrackMediaItems>(hostApi, "CountTrackMediaItems");
+    const auto getTrackMediaItem = getReaperApi<GetTrackMediaItem>(hostApi, "GetTrackMediaItem");
+    const auto getMediaItemNumTakes = getReaperApi<GetMediaItemNumTakes>(hostApi, "GetMediaItemNumTakes");
+    const auto getMediaItemTake = getReaperApi<GetMediaItemTake>(hostApi, "GetMediaItemTake");
+    const auto getActiveTake = getReaperApi<GetActiveTake>(hostApi, "GetActiveTake");
+    const auto getMediaItemTakeSource = getReaperApi<GetMediaItemTakeSource>(hostApi, "GetMediaItemTake_Source");
+    const auto getMediaSourceFileName = getReaperApi<GetMediaSourceFileName>(hostApi, "GetMediaSourceFileName");
+    const auto getMediaSourceLength = getReaperApi<GetMediaSourceLength>(hostApi, "GetMediaSourceLength");
+    const auto getMediaSourceSampleRate = getReaperApi<GetMediaSourceSampleRate>(hostApi, "GetMediaSourceSampleRate");
+    const auto getMediaSourceNumChannels = getReaperApi<GetMediaSourceNumChannels>(hostApi, "GetMediaSourceNumChannels");
+    const auto getPeaks = getReaperApi<PCMSourceGetPeaks>(hostApi, "PCM_Source_GetPeaks");
+    const auto getMediaItemInfoValue = getReaperApi<GetMediaItemInfoValue>(hostApi, "GetMediaItemInfo_Value");
+    const auto getMediaItemTakeInfoValue = getReaperApi<GetMediaItemTakeInfoValue>(hostApi, "GetMediaItemTakeInfo_Value");
+    const auto getSetMediaItemInfoString = getReaperApi<GetSetMediaItemInfoString>(hostApi, "GetSetMediaItemInfo_String");
+    const auto getSetMediaItemTakeInfoString = getReaperApi<GetSetMediaItemTakeInfoString>(hostApi, "GetSetMediaItemTakeInfo_String");
 
     auto* track = static_cast<MediaTrack*>(targetTrack);
     if (followSelectedTrack && track == nullptr)
@@ -549,9 +526,6 @@ std::optional<std::vector<ana::offline::SourceChoice>> ReaperHostBridge::scanTak
                                 getReaperSourcePath(getMediaSourceFileName, source) });
         }
     }
-#endif
-
-    juce::ignoreUnused(targetTrack);
 
     return choices;
 }

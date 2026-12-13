@@ -252,6 +252,7 @@ public:
     void setCachedOfflineSpectrogramImage(const juce::Image& image);
     std::vector<ana::offline::SourceChoice> getSourceChoices() const;
     int getSelectedOfflineTakeNumber() const noexcept;
+    void setReaperHostContext(ReaperHostBridge::HostApi api, ReaperHostBridge::HostParent parent);
     bool isOfflineLocationAvailable() const;
     bool isOfflineMonitorLocation() const noexcept;
     int getOfflineTrackNumber() const;

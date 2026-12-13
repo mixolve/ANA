@@ -18,6 +18,26 @@ public:
         juce::ignoreUnused(getKernelTable());
     }
 
+    explicit BandlimitedResampler(double sourceIncrement) noexcept
+        : stereoCutoffLevel(cutoffLevelFor(sourceIncrement)) {}
+
+    std::array<float, 2> interpolateStereo(const float* left, const float* right,
+                                          int sourceSampleCount, double sourcePosition) const noexcept
+    {
+        const auto centre = static_cast<int>(std::floor(sourcePosition));
+        const auto first = centre - kernelRadius + 1;
+        const auto* weights = getKernelTable().get(stereoCutoffLevel, phaseFor(sourcePosition, centre));
+        const auto begin = std::max(0, -first);
+        const auto end = std::min(kernelSize, sourceSampleCount - first);
+        std::array<float, 2> output {};
+        for (int tap = begin; tap < end; ++tap)
+        {
+            output[0] += left[first + tap] * weights[tap];
+            output[1] += right[first + tap] * weights[tap];
+        }
+        return output;
+    }
+
     static float interpolate(const float* source,
                              const int sourceSampleCount,
                              const double sourcePosition,
@@ -27,14 +47,7 @@ public:
             return 0.0f;
 
         const auto centre = static_cast<int>(std::floor(sourcePosition));
-        const auto fraction = sourcePosition - static_cast<double>(centre);
-        const auto phase = juce::jlimit(0, phaseCount,
-            juce::roundToInt(fraction * static_cast<double>(phaseCount)));
-        const auto cutoffLevel = sourceIncrement <= 1.0
-            ? 0
-            : juce::jlimit(0, cutoffLevelCount - 1,
-                static_cast<int>(std::ceil(cutoffLevelsPerOctave * std::log2(sourceIncrement))));
-        const auto* weights = getKernelTable().get(cutoffLevel, phase);
+        const auto* weights = getKernelTable().get(cutoffLevelFor(sourceIncrement), phaseFor(sourcePosition, centre));
         auto weightedSample = 0.0f;
 
         for (auto tap = 0; tap < kernelSize; ++tap)
@@ -53,6 +66,19 @@ private:
     static constexpr int phaseCount = 512;
     static constexpr int cutoffLevelCount = 16;
     static constexpr double cutoffLevelsPerOctave = 4.0;
+
+    const int stereoCutoffLevel;
+
+    static int phaseFor(double position, int centre) noexcept
+    {
+        return juce::jlimit(0, phaseCount, juce::roundToInt((position - centre) * phaseCount));
+    }
+
+    static int cutoffLevelFor(double increment) noexcept
+    {
+        return increment <= 1.0 ? 0 : juce::jlimit(0, cutoffLevelCount - 1,
+            static_cast<int>(std::ceil(cutoffLevelsPerOctave * std::log2(increment))));
+    }
 
     struct KernelTable final
     {
